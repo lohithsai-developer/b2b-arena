@@ -1,0 +1,15 @@
+# Dependencies & build output
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local secrets & OAuth tokens
+.env
+.env.*
+server/.oauth-tokens.json
+*.oauth-tokens.json
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
