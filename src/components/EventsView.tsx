@@ -953,7 +953,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-canvas-card px-2.5 py-1.5 font-mono text-xs font-semibold text-ink"
                       >
                         <QrCode className="h-3.5 w-3.5" />
-                        {p.ticketCode}
+                        {p.ticketCode.length > 16 ? p.ticketCode.slice(0, 8) + '…' : p.ticketCode}
                       </button>
                       <div className="flex items-center gap-1.5">
                         {isManager && (
@@ -1062,7 +1062,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                               }`}
                             >
                               <QrCode className="h-3.5 w-3.5 shrink-0" />
-                              {p.ticketCode}
+                              {p.ticketCode.length > 16 ? p.ticketCode.slice(0, 8) + '…' : p.ticketCode}
                               {p.ticketVersion > 1 && (
                                 <span className="rounded bg-canvas-subtle px-1 text-[9px] text-ink-subtle no-underline">
                                   v{p.ticketVersion}
@@ -1285,7 +1285,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </div>
 
               <p
-                className={`mt-3 font-mono text-sm font-bold tracking-wider ${
+                className={`mt-3 break-all font-mono text-sm font-bold tracking-wider ${
                   activeQrParticipant.ticketStatus === 'revoked'
                     ? 'text-red-700 line-through'
                     : 'text-brand-orange-ink'

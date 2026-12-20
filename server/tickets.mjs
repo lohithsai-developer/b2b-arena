@@ -8,6 +8,7 @@ const digest = (value) => createHash("sha256").update(value).digest();
 const id = () => randomBytes(16).toString("hex");
 const eventKey = (event) => digest(event).toString("hex").slice(0, 32);
 const clean = (value) => typeof value === "string" && /^[\w-]{1,120}$/.test(value);
+class TicketConflict extends Error {}
 
 export function ticketServer({ secret, accounts, file, now = Date.now, limit = 120 }) {
   if (
@@ -36,8 +37,11 @@ export function ticketServer({ secret, accounts, file, now = Date.now, limit = 1
       expires INTEGER, cancelled INTEGER DEFAULT 0, checked_in_at TEXT, checked_in_by TEXT);
     CREATE TABLE IF NOT EXISTS scans (
       time INTEGER, actor TEXT, event TEXT, ticket TEXT, result TEXT);
-    CREATE INDEX IF NOT EXISTS scan_window ON scans(actor,time);`);
+    DROP INDEX IF EXISTS scan_window;
+    CREATE INDEX IF NOT EXISTS scan_count_window ON scans(actor,time) WHERE result!='rate_limited';`);
   const get = db.prepare("SELECT * FROM tickets WHERE registration=?");
+  const scanCount = db.prepare("SELECT count(*) n FROM scans WHERE actor=? AND time>? AND result!='rate_limited'");
+  const logScan = db.prepare("INSERT INTO scans VALUES(?,?,?,?,?)");
   const sign = (body) => createHmac("sha256", secret).update(body).digest("base64url");
   function pass(row) {
     const body = [row.ticket, eventKey(row.event), row.expires].join(".");
@@ -46,7 +50,7 @@ export function ticketServer({ secret, accounts, file, now = Date.now, limit = 1
   function verify(event, input, actor) {
     if (typeof input !== "string") return { result: "invalid" };
     let token = input.trim();
-    if (/^[a-f0-9]{16}$/i.test(token)) {
+    if (/^(?:[a-f0-9]{16}|[a-f0-9]{32})$/i.test(token)) {
       const row = db.prepare("SELECT * FROM tickets WHERE code=?").get(token.toUpperCase());
       if (!row) return { result: "invalid" };
       token = pass(row).token;
@@ -83,35 +87,41 @@ export function ticketServer({ secret, accounts, file, now = Date.now, limit = 1
     if (!Array.isArray(ids) || !ids.length || !ids.every(clean)) return null;
     return ids.map((reg) => {
       const old = get.get(reg);
-      if (old && old.event !== event) throw Error("Registration conflict");
+      if (old && old.event !== event) throw new TicketConflict("Registration belongs to another event.");
       if (action === "cancel") {
         db.prepare("UPDATE tickets SET cancelled=1 WHERE registration=?").run(reg);
         return null;
       }
-      if (old && action === "issue") return pass(old);
+      if (old && action === "issue") {
+        if (old.cancelled || old.expires <= now())
+          throw new TicketConflict("Ticket cancelled or expired. Reissue the pass.");
+        return pass(old);
+      }
       db.prepare(`INSERT INTO tickets(registration,event,ticket,code,expires) VALUES(?,?,?,?,?)
         ON CONFLICT(registration) DO UPDATE SET ticket=excluded.ticket,code=excluded.code,
         expires=excluded.expires,cancelled=0`).run(
         reg,
         event,
         id(),
-        randomBytes(8).toString("hex").toUpperCase(),
+        randomBytes(16).toString("hex").toUpperCase(),
         now() + 90 * 86400000,
       );
       return pass(get.get(reg));
     });
   }
   const server = createServer(async (req, res) => {
-    const action = new URL(req.url, "http://localhost").pathname.split("/").pop();
+    const action = /^\/api\/tickets\/(verify|issue|cancel|reissue)$/.exec((req.url || "").split("?")[0])?.[1];
     const scan = action === "verify";
     const user = accounts.find((a) =>
       timingSafeEqual(digest(req.headers.authorization || ""), digest("Bearer " + a.key)),
     );
-    const actor = user?.id || "anonymous";
+    const actor = user?.id || "anonymous:" + createHmac("sha256", secret)
+      .update(req.socket.remoteAddress || "unknown").digest("hex").slice(0, 32);
     let event = "";
+    const rateLimited = () => scan && scanCount.get(actor, now() - 60000).n >= limit;
     function respond(status, data) {
       if (scan)
-        db.prepare("INSERT INTO scans VALUES(?,?,?,?,?)").run(
+        logScan.run(
           now(),
           actor,
           event,
@@ -123,13 +133,7 @@ export function ticketServer({ secret, accounts, file, now = Date.now, limit = 1
       res.end(JSON.stringify(data));
     }
     try {
-      if (
-        scan && user &&
-        db
-          .prepare("SELECT count(*) n FROM scans WHERE actor=? AND time>? AND result!='rate_limited'")
-          .get(actor, now() - 60000).n >= limit
-      )
-        return respond(429, { result: "rate_limited" });
+      if (rateLimited()) return respond(429, { result: "rate_limited" });
       if (!user) return respond(401, { result: "unauthorized" });
       if (req.method !== "POST" || !["verify", "issue", "cancel", "reissue"].includes(action))
         return respond(400, { result: "invalid" });
@@ -147,11 +151,14 @@ export function ticketServer({ secret, accounts, file, now = Date.now, limit = 1
       )
         return respond(403, { result: "forbidden" });
       db.exec("BEGIN IMMEDIATE");
+      if (rateLimited()) return respond(429, { result: "rate_limited" });
       const data = scan ? verify(event, body.token, actor) : manage(action, event, body.ids);
       if (!data) throw Error("Invalid registration");
       respond(200, data);
     } catch (error) {
       if (db.isTransaction) db.exec("ROLLBACK");
+      if (error instanceof TicketConflict && !res.headersSent)
+        return respond(409, { result: "conflict", message: error.message });
       if (!res.headersSent)
         respond(error instanceof SyntaxError ? 400 : 500, {
           result: error instanceof SyntaxError ? "invalid" : "unavailable",

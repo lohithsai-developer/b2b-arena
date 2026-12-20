@@ -499,7 +499,7 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
                     type="text"
                     id="manual-pass" ref={manual} autoComplete="off" autoCapitalize="none" spellCheck={false} value={manualCode}
                     onChange={(e) => setManualCode(e.target.value)}
-                    placeholder="16-character code"
+                    placeholder="Enter pass code"
                     className="input-field pl-9 font-mono"
                   />
                 </div>

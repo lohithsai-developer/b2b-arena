@@ -19,6 +19,8 @@ A lightweight event operations portal for BacktoBase teams to manage events, par
 
    Vite proxies /api/tickets to loopback port 5175. For deployment, proxy that path over HTTPS to one persistent service and back up ../arena-tickets.sqlite. Passes expire 90 days after issuance. Reissue unsigned passes from the participant dialog. Reissuing retains existing check-ins. Event and participant lists remain local to each browser. Resetting demo data does not revoke server tickets. Staff event assignments come from the server environment independently of demo roles.
 
+   QR passes contain an HMAC-signed ticket, event scope and expiry. New manual codes contain 128 random bits, and existing 16-character codes remain usable. The server records scan attempts and atomically saves the first check-in; repeat scans return its original time and operator. Cancelled passes must be reissued.
+
 3. **Start the Gmail OAuth relay** *(needed only if sending real emails via Gmail)*
    Set `EMAIL_RELAY_KEY` to a separate random secret of at least 32 characters in `.env.local`. Set `EMAIL_PUBLIC_ORIGIN` to the exact browser origin if it differs from `http://localhost:5173`. Enter the relay key when saving credentials, connecting Gmail, or sending. Register the displayed callback URL in Google Cloud Console.
    ```bash
