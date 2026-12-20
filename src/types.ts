@@ -56,7 +56,8 @@ export interface Participant {
   mobile: string;
   linkedin: string;
   teamName?: string;
-  ticketCode: string; // unique opaque QR payload (no PII)
+  ticketCode: string;
+  ticketToken?: string;
   ticketStatus: 'active' | 'revoked';
   ticketVersion: number;
   checkedIn: boolean;
@@ -137,7 +138,7 @@ export interface ScanLogEntry {
   eventName: string;
   ticketCode: string;
   participantName?: string;
-  result: 'verified' | 'duplicate' | 'invalid' | 'wrong_event' | 'revoked' | 'connection_error';
+  result: 'verified' | 'duplicate' | 'invalid' | 'wrong_event' | 'revoked' | 'connection_error' | 'expired';
   message: string;
   scannedBy: string;
   scannedAt: string;

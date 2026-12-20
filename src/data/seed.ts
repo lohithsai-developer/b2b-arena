@@ -25,7 +25,7 @@ export const DEFAULT_TICKET_TEMPLATE = `<!doctype html>
           <table width="560" cellpadding="0" cellspacing="0" style="max-width:560px;width:100%;background:#FFFFFF;border:1px solid #E8E3DA;border-radius:16px;overflow:hidden;">
             <tr>
               <td style="background:#1C353B;padding:24px 28px;">
-                <p style="margin:0;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:#FEF3C7;font-weight:700;">BacktoBase · b2b arena</p>
+                <p style="margin:0;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:#FEF3C7;font-weight:700;">BacktoBase · B2B ARENA</p>
                 <h1 style="margin:8px 0 0;font-size:24px;color:#FFFFFF;line-height:1.2;">Your pass is ready, {{name}}</h1>
               </td>
             </tr>
@@ -56,7 +56,7 @@ export const DEFAULT_TICKET_TEMPLATE = `<!doctype html>
             </tr>
             <tr>
               <td style="padding:16px 28px;border-top:1px solid #E8E3DA;background:#FAF7F2;font-size:11px;color:#5D626D;">
-                Sent via <strong>b2b arena</strong> · BacktoBase Community Events
+                Sent via <strong>B2B ARENA</strong> · BacktoBase Community Events
               </td>
             </tr>
           </table>
@@ -399,7 +399,7 @@ export const INITIAL_STATE: ArenaState = {
       senderId: 'usr-admin',
       senderName: 'Rohan Kulkarni',
       senderRole: 'admin',
-      text: 'Welcome to b2b arena! QR check-in is now LIVE for Builders & Founders Mixer. Volunteers with scan access can start checking in attendees at T-Hub Phase 2.',
+      text: 'Welcome to B2B ARENA! QR check-in is now LIVE for Builders & Founders Mixer. Volunteers with scan access can start checking in attendees at T-Hub Phase 2.',
       pinned: true,
       createdAt: '2026-12-12T04:45:00Z',
     },

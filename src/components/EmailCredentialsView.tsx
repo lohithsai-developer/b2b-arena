@@ -1,29 +1,34 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, Eye, EyeOff, KeyRound, Mail } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
 import type { EmailCredentials } from '../types';
 import { formatTimestamp } from '../utils/helpers';
+import { emailRequest, emailStatus } from '../utils/email';
 
 export const EmailCredentialsView: React.FC = () => {
   const { state, saveEmailCredentials } = useArena();
 
-  const [creds, setCreds] = useState<EmailCredentials>(state.emailCredentials);
+  const [creds, setCreds] = useState<EmailCredentials>({
+    ...state.emailCredentials, provider: 'gmail_oauth', clientSecret: '',
+  });
   const [showSecret, setShowSecret] = useState(false);
   const [credNotice, setCredNotice] = useState('');
   const [oauthStatus, setOauthStatus] = useState({
     relayOnline: false,
+    hasCredentials: false,
     authorized: false,
     connectedEmail: '',
     redirectUri: `${window.location.origin}/api/oauth/google/callback`,
   });
 
-  const refreshOAuthStatus = async () => {
+  const refreshOAuthStatus = useCallback(async () => {
     try {
-      const resp = await fetch('/api/oauth/status');
+      const resp = await emailStatus();
       if (!resp.ok) throw new Error('offline');
       const data = await resp.json();
       setOauthStatus({
         relayOnline: true,
+        hasCredentials: Boolean(data.hasCredentials),
         authorized: Boolean(data.authorized),
         connectedEmail: data.connectedEmail || '',
         redirectUri: data.redirectUri || `${window.location.origin}/api/oauth/google/callback`,
@@ -31,7 +36,7 @@ export const EmailCredentialsView: React.FC = () => {
     } catch {
       setOauthStatus((prev) => ({ ...prev, relayOnline: false }));
     }
-  };
+  }, []);
 
   useEffect(() => {
     refreshOAuthStatus();
@@ -39,23 +44,24 @@ export const EmailCredentialsView: React.FC = () => {
       setCredNotice('Google account authorized! You can now send real emails from Email Automation.');
       window.history.replaceState({}, '', window.location.pathname);
     }
-  }, []);
+  }, [refreshOAuthStatus]);
 
   const handleSaveCreds = async (e: React.FormEvent) => {
     e.preventDefault();
     const ready = Boolean(creds.clientId.trim() && creds.clientSecret.trim());
+    if (!ready) {
+      setCredNotice('Enter both Client ID and Client Secret to save.');
+      return;
+    }
     const next: EmailCredentials = {
       ...creds,
-      connected: ready,
-      lastTestedAt: ready ? new Date().toISOString() : undefined,
+      provider: 'gmail_oauth',
+      connected: false,
+      lastTestedAt: new Date().toISOString(),
     };
-    saveEmailCredentials(next);
-    setCreds(next);
-
     try {
-      const resp = await fetch('/api/oauth/config', {
+      await emailRequest('/api/oauth/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           clientId: next.clientId,
           clientSecret: next.clientSecret,
@@ -63,24 +69,22 @@ export const EmailCredentialsView: React.FC = () => {
           senderName: next.senderName,
         }),
       });
-      if (resp.ok) {
-        await refreshOAuthStatus();
-        setCredNotice(
-          ready
-            ? 'Credentials saved. Click "Connect Gmail Account" below to authorize sending.'
-            : 'Saved draft configuration. Enter both Client ID and Client Secret to connect.'
-        );
-        return;
-      }
-    } catch {
-      // Relay offline fallback
+      saveEmailCredentials(next);
+      setCreds({ ...next, clientSecret: '' });
+      await refreshOAuthStatus();
+      setCredNotice('Credentials saved. Connect Gmail to authorize sending.');
+    } catch (error) {
+      setCredNotice(error instanceof Error ? error.message : 'Could not save credentials.');
     }
+  };
 
-    setCredNotice(
-      ready
-        ? 'Saved locally (start `npm run dev:email` for real Gmail OAuth sending).'
-        : 'Saved draft configuration. Enter both Client ID and Client Secret.'
-    );
+  const connectGmail = async () => {
+    try {
+      const { url } = await emailRequest('/api/oauth/google/start', { method: 'POST' });
+      window.location.assign(url);
+    } catch (error) {
+      setCredNotice(error instanceof Error ? error.message : 'Could not connect Gmail.');
+    }
   };
 
   return (
@@ -92,14 +96,14 @@ export const EmailCredentialsView: React.FC = () => {
             className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
               oauthStatus.authorized
                 ? 'bg-emerald-50 text-emerald-800'
-                : state.emailCredentials.connected
+                : oauthStatus.hasCredentials
                   ? 'bg-brand-amber-light text-ink'
                   : 'bg-canvas-subtle text-ink-muted'
             }`}
           >
             {oauthStatus.authorized
-              ? `Gmail Connected (${oauthStatus.connectedEmail})`
-              : state.emailCredentials.connected
+              ? oauthStatus.connectedEmail ? `Gmail Connected (${oauthStatus.connectedEmail})` : 'Gmail Connected'
+              : oauthStatus.hasCredentials
                 ? 'Authorize Gmail Needed'
                 : 'Setup Needed'}
           </span>
@@ -123,15 +127,15 @@ export const EmailCredentialsView: React.FC = () => {
               OAuth Client ID &amp; Secret
             </h2>
             <p className="text-xs text-ink-subtle">
-              Shared across every event in b2b arena
+              Shared across every event in B2B ARENA
             </p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className="label-kicker block mb-1.5">Provider</label>
-            <select
+            <label htmlFor="emailcredentials-provider" className="label-kicker block mb-1.5">Provider</label>
+            <select id="emailcredentials-provider"
               aria-label="Email Provider"
               value={creds.provider}
               onChange={(e) =>
@@ -143,13 +147,11 @@ export const EmailCredentialsView: React.FC = () => {
               className="input-field"
             >
               <option value="gmail_oauth">Gmail API (OAuth 2.0)</option>
-              <option value="outlook_oauth">Microsoft 365 / Outlook (OAuth 2.0)</option>
-              <option value="custom_smtp">Custom SMTP / API Relay</option>
             </select>
           </div>
           <div>
-            <label className="label-kicker block mb-1.5">Sender Name</label>
-            <input
+            <label htmlFor="emailcredentials-sender-name" className="label-kicker block mb-1.5">Sender Name</label>
+            <input id="emailcredentials-sender-name"
               type="text"
               value={creds.senderName}
               onChange={(e) => setCreds({ ...creds, senderName: e.target.value })}
@@ -160,8 +162,8 @@ export const EmailCredentialsView: React.FC = () => {
         </div>
 
         <div>
-          <label className="label-kicker block mb-1.5">Sender Email Address</label>
-          <input
+          <label htmlFor="emailcredentials-sender-email-address" className="label-kicker block mb-1.5">Sender Email Address</label>
+          <input id="emailcredentials-sender-email-address"
             type="email"
             value={creds.senderEmail}
             onChange={(e) => setCreds({ ...creds, senderEmail: e.target.value })}
@@ -171,8 +173,8 @@ export const EmailCredentialsView: React.FC = () => {
         </div>
 
         <div>
-          <label className="label-kicker block mb-1.5">Client ID</label>
-          <input
+          <label htmlFor="emailcredentials-client-id" className="label-kicker block mb-1.5">Client ID</label>
+          <input id="emailcredentials-client-id"
             type="text"
             value={creds.clientId}
             onChange={(e) => setCreds({ ...creds, clientId: e.target.value })}
@@ -182,9 +184,9 @@ export const EmailCredentialsView: React.FC = () => {
         </div>
 
         <div>
-          <label className="label-kicker block mb-1.5">Client Secret</label>
+          <label htmlFor="emailcredentials-client-secret" className="label-kicker block mb-1.5">Client Secret</label>
           <div className="relative">
-            <input
+            <input id="emailcredentials-client-secret"
               type={showSecret ? 'text' : 'password'}
               value={creds.clientSecret}
               onChange={(e) => setCreds({ ...creds, clientSecret: e.target.value })}
@@ -212,28 +214,16 @@ export const EmailCredentialsView: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-4">
           <p className="text-[11px] text-ink-subtle">
             {oauthStatus.authorized
-              ? `Authorized as ${oauthStatus.connectedEmail}`
+              ? oauthStatus.connectedEmail ? `Authorized as ${oauthStatus.connectedEmail}` : 'Gmail authorized'
               : creds.lastTestedAt
                 ? `Last saved: ${formatTimestamp(creds.lastTestedAt)}`
                 : 'Not yet connected'}
           </p>
           <div className="flex flex-wrap items-center gap-2">
-            {oauthStatus.relayOnline && creds.clientId.trim() && creds.clientSecret.trim() && (
+            {oauthStatus.relayOnline && oauthStatus.hasCredentials && (
               <button
                 type="button"
-                onClick={async () => {
-                  await fetch('/api/oauth/config', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      clientId: creds.clientId,
-                      clientSecret: creds.clientSecret,
-                      senderEmail: creds.senderEmail,
-                      senderName: creds.senderName,
-                    }),
-                  });
-                  window.location.href = '/api/oauth/google/start';
-                }}
+                onClick={connectGmail}
                 className="btn-primary text-xs"
               >
                 <Mail className="h-3.5 w-3.5" />

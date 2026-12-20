@@ -1,40 +1,41 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+  future: { hoverOnlyWhenSupported: true },
   content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
     extend: {
       colors: {
         canvas: {
-          base: '#FAF7F2',
-          subtle: '#F4EFE6',
-          card: '#FFFFFF',
-          dark: '#1C353B',
+          base: '#F4F6F2',
+          subtle: '#EAF0EC',
+          card: '#FFFEFA',
+          dark: '#163F42',
         },
         ink: {
-          DEFAULT: '#111215',
-          soft: '#1C1E22',
-          secondary: '#2D3139',
-          muted: '#4A4E57',
-          subtle: '#5D626D',
+          DEFAULT: '#17363A',
+          soft: '#24454A',
+          secondary: '#304B4D',
+          muted: '#465E60',
+          subtle: '#53696A',
         },
         brand: {
-          orange: '#EA580C',
-          'orange-ink': '#B93800',
-          'orange-soft': '#FFF1E8',
+          orange: '#D85A28',
+          'orange-ink': '#A83C16',
+          'orange-soft': '#FCECE1',
           amber: '#F59E0B',
           'amber-light': '#FEF3C7',
-          teal: '#087986',
-          'teal-soft': '#E6F4F6',
+          teal: '#176E70',
+          'teal-soft': '#E2F0EB',
         },
         border: {
-          subtle: '#E8E3DA',
-          strong: '#D4CDC2',
+          subtle: '#DCE6DF',
+          strong: '#B9CCC2',
         },
       },
       fontFamily: {
-        sans: ['Inter', 'ui-sans-serif', 'system-ui', '-apple-system', 'sans-serif'],
-        display: ['"Bricolage Grotesque"', 'Inter', 'ui-sans-serif', 'sans-serif'],
-        serif: ['Fraunces', 'Georgia', 'serif'],
+        sans: ['"Manrope Variable"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        display: ['"Bricolage Grotesque Variable"', '"Manrope Variable"', 'ui-sans-serif', 'sans-serif'],
+        serif: ['"Bricolage Grotesque Variable"', 'Georgia', 'serif'],
       },
       boxShadow: {
         card: '0 1px 2px rgba(17, 18, 21, 0.04), 0 4px 12px rgba(17, 18, 21, 0.03)',

@@ -2,6 +2,8 @@
 
 A lightweight event operations portal for BacktoBase teams to manage events, participants, unique QR check-ins, team tasks, central chat, and automated Gmail broadcasts.
 
+[Watch the laptop and mobile walkthrough](docs/B2B-ARENA-responsive-walkthrough.webm)
+
 ---
 
 ## Quick Start
@@ -11,19 +13,34 @@ A lightweight event operations portal for BacktoBase teams to manage events, par
    npm install
    ```
 
-2. **Start the Gmail OAuth relay** *(needed only if sending real emails via Gmail)*
+2. **Start the ticket service** (Node 24 or later)
+
+   Set TICKET_SECRET and STAFF_ACCOUNTS in the server environment or gitignored .env.local. Generate a separate random 32-byte secret for signing and for each person. STAFF_ACCOUNTS is a JSON array of objects with a unique id, key and role. Use role organizer for issuing, cancelling and scanning, or staff with an events array of allowed event IDs for scanning only. Never prefix these variables with VITE_. Run `npm run dev:tickets` in a separate terminal. Enter only your personal key in the staff prompt. Sign out to clear it.
+
+   Vite proxies /api/tickets to loopback port 5175. For deployment, proxy that path over HTTPS to one persistent service and back up ../arena-tickets.sqlite. Passes expire 90 days after issuance. Reissue unsigned passes from the participant dialog. Reissuing retains existing check-ins. Event and participant lists remain local to each browser. Resetting demo data does not revoke server tickets. Staff event assignments come from the server environment independently of demo roles.
+
+3. **Start the Gmail OAuth relay** *(needed only if sending real emails via Gmail)*
+   Set `EMAIL_RELAY_KEY` to a separate random secret of at least 32 characters in `.env.local`. Set `EMAIL_PUBLIC_ORIGIN` to the exact browser origin if it differs from `http://localhost:5173`. Enter the relay key when saving credentials, connecting Gmail, or sending. Register the displayed callback URL in Google Cloud Console.
    ```bash
    npm run dev:email
    ```
+   OAuth credentials and tokens are stored in `server/.oauth-tokens.json`, which is ignored by Git. Restrict access to this file and back it up securely.
 
-3. **Start the app**
+4. **Start the app**
    ```bash
    npm run dev
    ```
 
-4. Open **http://localhost:5173** in your browser.
+5. Open **http://localhost:5173** in your browser.
 
-> All workspace data (events, participants, tasks, messages, and audit logs) is stored locally in browser `localStorage`.
+### Live visual feedback
+
+Run `npx agentation-mcp server --port 4748 --host 127.0.0.1` in a separate terminal. The development toolbar sends annotations to this local server. Connect an MCP client with `npx agentation-mcp server --mcp-only --http-url http://127.0.0.1:4748` to read them. Production builds omit the toolbar.
+
+The current Agentation MCP development dependency has a Zod memory-exhaustion advisory. Keep it on loopback and avoid untrusted inputs until an upstream fix is available. `npm audit --omit=dev` checks production dependencies separately.
+
+> Workspace data except signed ticket records and server scan logs (events, participants, tasks, messages, and audit logs) is stored locally in browser `localStorage`.
+> Role login and quick access are for local demonstrations. Do not deploy this as a multi-user production system without server-side authentication, authorization, and persistent shared workspace data. Keep the feedback server on loopback.
 
 ---
 
@@ -75,6 +92,9 @@ You can sign in with credentials or use the **Quick Login / Quick Switch Role** 
 | --- | --- |
 | `npm run dev` | Start Vite dev server |
 | `npm run dev:email` | Start local Gmail OAuth relay on port `5174` |
+| `npm run dev:tickets` | Start the ticket service on port `5175` |
+| `npm run lint` | Run lint checks |
+| `npm test` | Run ticket, relay, and utility tests |
 | `npm run typecheck` | Run TypeScript type checking (`tsc --noEmit`) |
 | `npm run build` | Type-check and build production bundle to `dist/` |
 | `npm run preview` | Preview production build locally |

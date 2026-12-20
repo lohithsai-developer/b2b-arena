@@ -18,7 +18,10 @@ import type {
   TaskPriority,
   TaskStatus,
 } from '../types';
-import { generateId, generateTicketCode } from '../utils/helpers';
+import { generateId, markEmailDeliveries } from '../utils/helpers';
+
+import { issue, ticketRequest, forgetKey } from '../utils/tickets';
+import { forgetEmailKey } from '../utils/email';
 
 const STORAGE_KEY = 'b2b_arena_state_v1';
 
@@ -57,6 +60,7 @@ function migrateState(parsed: Partial<ArenaState>): ArenaState {
     ...parsed,
     events,
     participants,
+    emailCredentials: { ...INITIAL_STATE.emailCredentials, ...parsed.emailCredentials, clientSecret: '' },
     chatGroups: Array.isArray(parsed.chatGroups) ? parsed.chatGroups : [],
     tasks: Array.isArray(parsed.tasks) ? parsed.tasks : INITIAL_STATE.tasks,
     auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : INITIAL_STATE.auditLogs,
@@ -95,26 +99,26 @@ interface ArenaContextValue {
   // Events
   createEvent: (input: Omit<ArenaEvent, 'id' | 'createdBy' | 'createdAt'>) => ArenaEvent;
   updateEvent: (id: string, patch: Partial<ArenaEvent>) => void;
-  deleteEvent: (id: string) => void;
+  deleteEvent: (id: string) => Promise<void>;
   setEventStatus: (id: string, status: EventStatus) => { demotedEventName?: string };
   toggleEventVolunteerScan: (id: string) => void;
   // Participants
   addParticipant: (
     eventId: string,
     input: { name: string; email: string; mobile: string; linkedin: string; teamName?: string }
-  ) => Participant;
+  ) => Promise<Participant>;
   addParticipantsBulk: (
     eventId: string,
     rows: Array<{ name: string; email: string; mobile: string; linkedin: string; teamName?: string }>
-  ) => { added: number; skippedInEvent: number };
-  deleteParticipant: (id: string) => void;
-  deleteAllEventParticipants: (eventId: string) => void;
-  toggleCheckIn: (id: string) => void;
+  ) => Promise<{ added: number; skippedInEvent: number }>;
+  deleteParticipant: (id: string) => Promise<void>;
+  deleteAllEventParticipants: (eventId: string) => Promise<void>;
+
   // Tickets
-  revokeTicket: (participantId: string) => void;
-  reissueTicket: (participantId: string) => string;
+  revokeTicket: (participantId: string) => Promise<void>;
+  reissueTicket: (participantId: string) => Promise<void>;
   // QR Scanning
-  processQRScan: (eventId: string, ticketCode: string) => ScanLogEntry;
+  processQRScan: (eventId: string, ticketCode: string) => Promise<ScanLogEntry>;
   // Users
   addUser: (input: Omit<ArenaUser, 'id' | 'createdAt'>) => ArenaUser;
   updateUser: (id: string, patch: Partial<ArenaUser>) => void;
@@ -146,7 +150,8 @@ interface ArenaContextValue {
     eventId: string;
     templateId: string;
     audience: EmailDispatchLog['audience'];
-    recipientCountOverride?: number;
+    successfulIds: string[];
+    attemptedCount: number;
     eventNameOverride?: string;
   }) => EmailDispatchLog;
 }
@@ -165,9 +170,12 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [state]);
 
   const currentUser = useMemo(
-    () => state.users.find((u) => u.id === state.currentUserId) || null,
+    () => state.users.find((u) => u.id === state.currentUserId && u.active) || null,
     [state.users, state.currentUserId]
   );
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Clear service keys whenever the signed-in user changes.
+  useEffect(() => { forgetKey(); forgetEmailKey(); }, [state.currentUserId]);
 
   const isManager =
     currentUser?.role === 'admin' ||
@@ -200,9 +208,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const loginByRole = (role: Role) => {
-    const target =
-      state.users.find((u) => u.role === role && u.active) ||
-      state.users.find((u) => u.role === role);
+    const target = state.users.find((u) => u.role === role && u.active);
     if (target) {
       setState((prev) => ({ ...prev, currentUserId: target.id }));
     }
@@ -210,6 +216,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const loginWithCredentials = (username: string, password: string) => {
     const clean = username.trim().toLowerCase();
+    if (!clean) return { ok: false, error: 'Enter your username or email.' };
     const match = state.users.find(
       (u) => u.username.toLowerCase() === clean || u.email.toLowerCase() === clean
     );
@@ -263,7 +270,13 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }));
   };
 
-  const deleteEvent = (id: string) => {
+  const cancelEventTickets = async (event: string) => {
+    const ids = state.participants.filter(p => p.eventId === event && p.ticketToken).map(p=>p.id);
+    if (ids.length) await ticketRequest('cancel',event,ids);
+  };
+
+  const deleteEvent = async (id: string) => {
+    await cancelEventTickets(id);
     const target = state.events.find((e) => e.id === id);
     const audit = makeAudit(
       'event',
@@ -321,21 +334,23 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }));
   };
 
-  const addParticipant = (
+  const addParticipant = async (
     eventId: string,
     input: { name: string; email: string; mobile: string; linkedin: string; teamName?: string }
-  ): Participant => {
+  ) => {
+    const registration = generateId('reg');
+    const [pass] = await issue(eventId,[registration]);
     const event = state.events.find((e) => e.id === eventId);
     const cleanTeam = input.teamName?.trim();
     const participant: Participant = {
-      id: generateId('prt'),
+      id: registration,
       eventId,
       name: input.name.trim(),
       email: input.email.trim(),
       mobile: input.mobile.trim(),
       linkedin: input.linkedin.trim(),
       ...(cleanTeam ? { teamName: cleanTeam } : {}),
-      ticketCode: generateTicketCode(event?.name || 'B2B'),
+      ticketCode: pass.code, ticketToken: pass.token,
       ticketStatus: 'active',
       ticketVersion: 1,
       checkedIn: false,
@@ -355,7 +370,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return participant;
   };
 
-  const addParticipantsBulk = (
+  const addParticipantsBulk = async (
     eventId: string,
     rows: Array<{ name: string; email: string; mobile: string; linkedin: string; teamName?: string }>
   ) => {
@@ -379,14 +394,14 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (emailNorm) existingEmails.add(emailNorm);
       const cleanTeam = r.teamName?.trim();
       toAdd.push({
-        id: generateId('prt'),
+        id: generateId('reg'),
         eventId,
         name: r.name.trim() || 'Participant',
         email: r.email.trim(),
         mobile: r.mobile.trim(),
         linkedin: r.linkedin.trim(),
         ...(cleanTeam ? { teamName: cleanTeam } : {}),
-        ticketCode: generateTicketCode(event?.name || 'B2B'),
+        ticketCode: '',
         ticketStatus: 'active',
         ticketVersion: 1,
         checkedIn: false,
@@ -396,6 +411,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     if (toAdd.length > 0) {
+      const passes = await issue(eventId,toAdd.map(p=>p.id));
+      toAdd.forEach((p,i)=>{ p.ticketCode=passes[i].code; p.ticketToken=passes[i].token; });
       const audit = makeAudit(
         'import',
         'participant.import_csv',
@@ -410,8 +427,9 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { added: toAdd.length, skippedInEvent };
   };
 
-  const deleteParticipant = (id: string) => {
+  const deleteParticipant = async (id: string) => {
     const target = state.participants.find((p) => p.id === id);
+    if (target?.ticketToken) await ticketRequest('cancel',target.eventId,[id]);
     const audit = makeAudit(
       'attendance',
       'participant.delete',
@@ -424,7 +442,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }));
   };
 
-  const deleteAllEventParticipants = (eventId: string) => {
+  const deleteAllEventParticipants = async (eventId: string) => {
+    await cancelEventTickets(eventId);
     const evt = state.events.find((e) => e.id === eventId);
     const count = state.participants.filter((p) => p.eventId === eventId).length;
     const audit = makeAudit(
@@ -439,180 +458,42 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }));
   };
 
-  const toggleCheckIn = (id: string) => {
-    const target = state.participants.find((p) => p.id === id);
-    const nextChecked = !target?.checkedIn;
-    const audit = makeAudit(
-      'attendance',
-      nextChecked ? 'attendance.check_in' : 'attendance.undo',
-      `${nextChecked ? 'Manually checked in' : 'Reverted check-in for'} "${target?.name || id}".`
-    );
-    setState((prev) => ({
-      ...prev,
-      participants: prev.participants.map((p) => {
-        if (p.id !== id) return p;
-        return {
-          ...p,
-          checkedIn: nextChecked,
-          checkedInAt: nextChecked ? new Date().toISOString() : undefined,
-          checkedInBy: nextChecked ? currentUser?.name || 'Team' : undefined,
-        };
-      }),
-      auditLogs: [audit, ...prev.auditLogs].slice(0, 150),
-    }));
+  const revokeTicket = async (id: string) => {
+    const p = state.participants.find(p => p.id === id);
+    if (!p) return;
+    await ticketRequest('cancel',p.eventId,[id]);
+    setState(prev=>({...prev,participants:prev.participants.map(row =>
+      row.id === id ? {...row,ticketStatus:'revoked'} : row)}));
+    recordAudit('ticket','ticket.revoke',`Revoked pass for ${p.name}`);
   };
 
-  const revokeTicket = (participantId: string) => {
-    const target = state.participants.find((p) => p.id === participantId);
-    const audit = makeAudit(
-      'ticket',
-      'ticket.revoke',
-      `Revoked QR ticket ${target?.ticketCode || ''} for "${target?.name || participantId}".`
-    );
-    setState((prev) => ({
-      ...prev,
-      participants: prev.participants.map((p) =>
-        p.id === participantId ? { ...p, ticketStatus: 'revoked' } : p
-      ),
-      auditLogs: [audit, ...prev.auditLogs].slice(0, 150),
-    }));
+  const reissueTicket = async (id: string) => {
+    const p = state.participants.find(p=>p.id===id);
+    if (!p) return;
+    if (!p.ticketToken && p.checkedIn) throw Error('Reconcile legacy attendance before issuing another pass.');
+    const [pass] = await issue(p.eventId,[id],'reissue');
+    setState(prev=>({...prev,participants:prev.participants.map(row =>
+      row.id === id ? {...row,ticketCode:pass.code,ticketToken:pass.token,ticketStatus:'active',
+        emailedAt:undefined,ticketVersion:row.ticketVersion+1} : row)}));
+    recordAudit('ticket','ticket.reissue',`Reissued pass for ${p.name}`);
   };
 
-  const reissueTicket = (participantId: string): string => {
-    const target = state.participants.find((p) => p.id === participantId);
-    const evt = state.events.find((e) => e.id === target?.eventId);
-    const newCode = generateTicketCode(evt?.name || 'B2B');
-    const nextVer = (target?.ticketVersion || 1) + 1;
-    const audit = makeAudit(
-      'ticket',
-      'ticket.reissue',
-      `Reissued QR ticket v${nextVer} (${newCode}) for "${target?.name || participantId}" (replaced ${target?.ticketCode || 'old code'}).`
-    );
-    setState((prev) => ({
-      ...prev,
-      participants: prev.participants.map((p) =>
-        p.id === participantId
-          ? {
-              ...p,
-              ticketCode: newCode,
-              ticketStatus: 'active',
-              ticketVersion: nextVer,
-            }
-          : p
-      ),
-      auditLogs: [audit, ...prev.auditLogs].slice(0, 150),
-    }));
-    return newCode;
-  };
-
-  const processQRScan = (eventId: string, ticketCode: string): ScanLogEntry => {
-    const cleanCode = ticketCode.trim().toUpperCase();
-    const event = state.events.find((e) => e.id === eventId);
-    const scannerName = currentUser?.name || 'Volunteer';
-    const now = new Date().toISOString();
-
-    // Online-only check-in rule from V2 plan
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      const offlineEntry: ScanLogEntry = {
-        id: generateId('scn'),
-        eventId,
-        eventName: event?.name || 'Event',
-        ticketCode: cleanCode || 'EMPTY',
-        result: 'connection_error',
-        message: 'No internet connection. Check-in is online-only and could not be confirmed.',
-        scannedBy: scannerName,
-        scannedAt: now,
-      };
-      setState((prev) => ({
-        ...prev,
-        scanLogs: [offlineEntry, ...prev.scanLogs].slice(0, 80),
-      }));
-      return offlineEntry;
-    }
-
-    const exact = state.participants.find(
-      (p) => p.ticketCode.toUpperCase() === cleanCode
-    );
-
-    let entry: ScanLogEntry;
-
-    if (!exact) {
-      entry = {
-        id: generateId('scn'),
-        eventId,
-        eventName: event?.name || 'Unknown Event',
-        ticketCode: cleanCode || 'EMPTY',
-        result: 'invalid',
-        message: 'Ticket QR code not found in registration records.',
-        scannedBy: scannerName,
-        scannedAt: now,
-      };
-    } else if (exact.eventId !== eventId) {
-      const actualEvt = state.events.find((e) => e.id === exact.eventId);
-      entry = {
-        id: generateId('scn'),
-        eventId,
-        eventName: event?.name || 'Selected Event',
-        ticketCode: cleanCode,
-        participantName: exact.name,
-        result: 'wrong_event',
-        message: `Pass belongs to "${actualEvt?.name || 'another event'}".`,
-        scannedBy: scannerName,
-        scannedAt: now,
-      };
-    } else if (exact.ticketStatus === 'revoked') {
-      entry = {
-        id: generateId('scn'),
-        eventId,
-        eventName: event?.name || 'Event',
-        ticketCode: cleanCode,
-        participantName: exact.name,
-        result: 'revoked',
-        message: 'This QR ticket was revoked or replaced. Ask a lead to reissue the latest pass.',
-        scannedBy: scannerName,
-        scannedAt: now,
-      };
-    } else if (exact.checkedIn) {
-      entry = {
-        id: generateId('scn'),
-        eventId,
-        eventName: event?.name || 'Event',
-        ticketCode: cleanCode,
-        participantName: exact.name,
-        result: 'duplicate',
-        message: `Already checked in${exact.checkedInBy ? ` by ${exact.checkedInBy}` : ''}.`,
-        scannedBy: scannerName,
-        scannedAt: now,
-      };
-    } else {
-      entry = {
-        id: generateId('scn'),
-        eventId,
-        eventName: event?.name || 'Event',
-        ticketCode: cleanCode,
-        participantName: exact.name,
-        result: 'verified',
-        message: exact.teamName
-          ? `Team "${exact.teamName}" · Checked in successfully!`
-          : 'Checked in successfully. Welcome aboard!',
-        scannedBy: scannerName,
-        scannedAt: now,
-      };
-    }
-
-    setState((prev) => ({
-      ...prev,
-      participants:
-        entry.result === 'verified' && exact
-          ? prev.participants.map((p) =>
-              p.id === exact.id
-                ? { ...p, checkedIn: true, checkedInAt: now, checkedInBy: scannerName }
-                : p
-            )
-          : prev.participants,
-      scanLogs: [entry, ...prev.scanLogs].slice(0, 80),
-    }));
-
+  const processQRScan = async (eventId: string, token: string): Promise<ScanLogEntry> => {
+    const labels = {valid:'Checked in',duplicate:'Already checked in',cancelled:'Cancelled',
+      expired:'Expired',invalid:'Invalid ticket',wrong_event:'Wrong event'};
+    const data: {result:keyof typeof labels; registration?:string;checkedInAt?:string;checkedInBy?:string}
+      = await ticketRequest('verify', eventId, token);
+    const p = state.participants.find(p=>p.eventId===eventId && p.id===data.registration);
+    const entry: ScanLogEntry = {
+      id:generateId('scn'),eventId,eventName:state.events.find(e=>e.id===eventId)?.name || '',
+      result:data.result==='valid'?'verified':data.result==='cancelled'?'revoked':data.result,
+      ticketCode:labels[data.result],participantName:p?.name,
+      message:data.checkedInAt ? `${new Date(data.checkedInAt).toLocaleString()} · ${data.checkedInBy}` : '',
+      scannedBy:data.checkedInBy || currentUser?.name || '', scannedAt:new Date().toISOString(),
+    };
+    setState(prev=>({...prev,scanLogs:[entry,...prev.scanLogs].slice(0,80),
+      participants:prev.participants.map(row=>row.id===p?.id && data.checkedInAt ?
+        {...row,checkedIn:true,checkedInAt:data.checkedInAt,checkedInBy:data.checkedInBy}:row)}));
     return entry;
   };
 
@@ -814,7 +695,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
     setState((prev) => ({
       ...prev,
-      emailCredentials: creds,
+      emailCredentials: { ...creds, clientSecret: '' },
       auditLogs: [audit, ...prev.auditLogs].slice(0, 150),
     }));
   };
@@ -867,7 +748,8 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     eventId: string;
     templateId: string;
     audience: EmailDispatchLog['audience'];
-    recipientCountOverride?: number;
+    successfulIds: string[];
+    attemptedCount: number;
     eventNameOverride?: string;
   }): EmailDispatchLog => {
     const isGeneral = input.eventId === 'general';
@@ -875,23 +757,12 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const tpl = state.emailTemplates.find((t) => t.id === input.templateId);
     const now = new Date().toISOString();
 
-    const targets = isGeneral
-      ? []
-      : state.participants.filter((p) => {
-          if (p.eventId !== input.eventId) return false;
-          if (input.audience === 'pending') return !p.checkedIn;
-          if (input.audience === 'unemailed') return !p.emailedAt;
-          return true;
-        });
-
-    const recipientCount = isGeneral
-      ? input.recipientCountOverride ?? 0
-      : targets.length;
+    const targetIds = new Set(input.successfulIds);
+    const recipientCount = targetIds.size;
     const eventName = isGeneral
       ? input.eventNameOverride || 'Generalised Broadcast'
       : event?.name || 'Event';
 
-    const targetIds = new Set(targets.map((t) => t.id));
     const log: EmailDispatchLog = {
       id: generateId('log'),
       eventId: input.eventId,
@@ -902,22 +773,20 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       sentBy: currentUser?.name || 'Co-Lead',
       sentAt: now,
       audience: input.audience,
-      status: 'completed',
+      status: recipientCount === input.attemptedCount ? 'completed' : 'partial',
     };
 
     const audit = makeAudit(
       'email',
       'email.dispatch',
-      `Dispatched "${tpl?.name || 'Template'}" to ${recipientCount} recipient${recipientCount === 1 ? '' : 's'} for "${eventName}".`
+      `Delivered "${tpl?.name || 'Template'}" to ${recipientCount} of ${input.attemptedCount} recipients for "${eventName}".`
     );
 
     setState((prev) => ({
       ...prev,
       participants: isGeneral
         ? prev.participants
-        : prev.participants.map((p) =>
-            targetIds.has(p.id) ? { ...p, emailedAt: now } : p
-          ),
+        : markEmailDeliveries(prev.participants, input.eventId, targetIds, now),
       emailLogs: [log, ...prev.emailLogs],
       auditLogs: [audit, ...prev.auditLogs].slice(0, 150),
     }));
@@ -946,7 +815,7 @@ export const ArenaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         addParticipantsBulk,
         deleteParticipant,
         deleteAllEventParticipants,
-        toggleCheckIn,
+
         revokeTicket,
         reissueTicket,
         processQRScan,

@@ -29,14 +29,17 @@ export const UsersView: React.FC = () => {
   const [editingUser, setEditingUser] = useState<ArenaUser | null>(null);
   const [form, setForm] = useState(EMPTY_USER);
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
+  const [formError, setFormError] = useState('');
 
   const openAdd = () => {
+    setFormError('');
     setEditingUser(null);
     setForm(EMPTY_USER);
     setShowModal(true);
   };
 
   const openEdit = (u: ArenaUser) => {
+    setFormError('');
     setEditingUser(u);
     setForm({
       name: u.name,
@@ -54,9 +57,25 @@ export const UsersView: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.name.trim() || !form.username.trim() || !form.password.trim()) return;
+    if (!form.name.trim() || !form.username.trim() || !form.password.trim()) {
+      setFormError('Enter a name, username and password.');
+      return;
+    }
+    if (editingUser?.id === currentUser?.id && form.role !== currentUser?.role) {
+      setFormError('You cannot change your own role.');
+      return;
+    }
+    const identifiers = [form.username, form.email].map((v) => v.trim().toLowerCase()).filter(Boolean);
+    if (state.users.some((u) => u.id !== editingUser?.id &&
+      [u.username, u.email].some((v) => identifiers.includes(v.trim().toLowerCase())))) {
+      setFormError('That username or email is already used by another account.');
+      return;
+    }
     const payload = {
       ...form,
+      name: form.name.trim(),
+      username: form.username.trim(),
+      email: form.email.trim(),
       canScanQR: form.role === 'partner' ? false : form.canScanQR,
       assignedEventIds: form.role === 'partner' ? form.assignedEventIds : undefined,
     };
@@ -275,7 +294,7 @@ export const UsersView: React.FC = () => {
           >
             <div className="flex items-start justify-between border-b border-border-subtle pb-4">
               <div>
-                <p className="label-kicker">b2b arena · Access Control</p>
+                <p className="label-kicker">B2B ARENA · Access Control</p>
                 <h2 className="mt-1 font-display text-2xl font-semibold text-ink">
                   {editingUser ? 'Edit User & Credentials' : 'Add Team Member'}
                 </h2>
@@ -292,8 +311,8 @@ export const UsersView: React.FC = () => {
 
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div>
-                <label className="label-kicker block mb-1.5">Full Name *</label>
-                <input
+                <label htmlFor="users-full-name" className="label-kicker block mb-1.5">Full Name *</label>
+                <input id="users-full-name"
                   type="text"
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -302,8 +321,8 @@ export const UsersView: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="label-kicker block mb-1.5">Role *</label>
-                <select
+                <label htmlFor="users-role" className="label-kicker block mb-1.5">Role *</label>
+                <select id="users-role"
                   aria-label="Role"
                   value={form.role}
                   onChange={(e) => setForm({ ...form, role: e.target.value as Role })}
@@ -320,8 +339,8 @@ export const UsersView: React.FC = () => {
 
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div>
-                <label className="label-kicker block mb-1.5">Email</label>
-                <input
+                <label htmlFor="users-email" className="label-kicker block mb-1.5">Email</label>
+                <input id="users-email"
                   type="email"
                   value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value })}
@@ -329,8 +348,8 @@ export const UsersView: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="label-kicker block mb-1.5">Phone</label>
-                <input
+                <label htmlFor="users-phone" className="label-kicker block mb-1.5">Phone</label>
+                <input id="users-phone"
                   type="tel"
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
@@ -340,8 +359,8 @@ export const UsersView: React.FC = () => {
             </div>
 
             <div>
-              <label className="label-kicker block mb-1.5">Title / Responsibility</label>
-              <input
+              <label htmlFor="users-title-responsibility" className="label-kicker block mb-1.5">Title / Responsibility</label>
+              <input id="users-title-responsibility"
                 type="text"
                 value={form.title}
                 onChange={(e) => setForm({ ...form, title: e.target.value })}
@@ -352,8 +371,8 @@ export const UsersView: React.FC = () => {
 
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div>
-                <label className="label-kicker block mb-1.5">Username *</label>
-                <input
+                <label htmlFor="users-username" className="label-kicker block mb-1.5">Username *</label>
+                <input id="users-username"
                   type="text"
                   value={form.username}
                   onChange={(e) => setForm({ ...form, username: e.target.value })}
@@ -362,9 +381,10 @@ export const UsersView: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="label-kicker block mb-1.5">Password *</label>
-                <input
-                  type="text"
+                <label htmlFor="users-password" className="label-kicker block mb-1.5">Password *</label>
+                <input id="users-password"
+                  type="password"
+                  autoComplete="new-password"
                   value={form.password}
                   onChange={(e) => setForm({ ...form, password: e.target.value })}
                   className="input-field font-mono"
@@ -413,6 +433,7 @@ export const UsersView: React.FC = () => {
               </label>
             )}
 
+            {formError && <p role="alert" className="text-sm text-red-700">{formError}</p>}
             <div className="flex justify-end gap-2 border-t border-border-subtle pt-4">
               <button type="button" onClick={() => setShowModal(false)} className="btn-ghost text-xs">
                 Cancel

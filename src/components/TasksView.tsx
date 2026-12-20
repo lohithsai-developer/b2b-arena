@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
 import { ROLE_LABELS } from '../data/seed';
-import type { TaskPriority, TaskStatus } from '../types';
+import type { TaskPriority } from '../types';
 import { formatDate } from '../utils/helpers';
 import { RoleBadge } from './ui/RoleBadge';
 
@@ -388,8 +388,8 @@ export const TasksView: React.FC = () => {
             </div>
 
             <div>
-              <label className="label-kicker block mb-1.5">Task Title *</label>
-              <input
+              <label htmlFor="tasks-task-title" className="label-kicker block mb-1.5">Task Title *</label>
+              <input id="tasks-task-title"
                 type="text"
                 value={form.title}
                 onChange={(e) => setForm({ ...form, title: e.target.value })}
@@ -401,8 +401,8 @@ export const TasksView: React.FC = () => {
 
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div>
-                <label className="label-kicker block mb-1.5">Assign To *</label>
-                <select
+                <label htmlFor="tasks-assign-to" className="label-kicker block mb-1.5">Assign To *</label>
+                <select id="tasks-assign-to"
                   aria-label="Assign To"
                   value={form.assignedToId}
                   onChange={(e) => setForm({ ...form, assignedToId: e.target.value })}
@@ -417,8 +417,8 @@ export const TasksView: React.FC = () => {
                 </select>
               </div>
               <div>
-                <label className="label-kicker block mb-1.5">Priority</label>
-                <select
+                <label htmlFor="tasks-priority" className="label-kicker block mb-1.5">Priority</label>
+                <select id="tasks-priority"
                   aria-label="Priority"
                   value={form.priority}
                   onChange={(e) => setForm({ ...form, priority: e.target.value as TaskPriority })}
@@ -433,8 +433,8 @@ export const TasksView: React.FC = () => {
 
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div>
-                <label className="label-kicker block mb-1.5">Deadline *</label>
-                <input
+                <label htmlFor="tasks-deadline" className="label-kicker block mb-1.5">Deadline *</label>
+                <input id="tasks-deadline"
                   type="date"
                   value={form.deadline}
                   onChange={(e) => setForm({ ...form, deadline: e.target.value })}
@@ -459,8 +459,8 @@ export const TasksView: React.FC = () => {
                 </div>
               </div>
               <div>
-                <label className="label-kicker block mb-1.5">Linked Event (Optional)</label>
-                <select
+                <label htmlFor="tasks-linked-event-optional" className="label-kicker block mb-1.5">Linked Event (Optional)</label>
+                <select id="tasks-linked-event-optional"
                   aria-label="Linked Event"
                   value={form.eventId}
                   onChange={(e) => setForm({ ...form, eventId: e.target.value })}
@@ -477,8 +477,8 @@ export const TasksView: React.FC = () => {
             </div>
 
             <div>
-              <label className="label-kicker block mb-1.5">Instructions / Notes</label>
-              <textarea
+              <label htmlFor="tasks-instructions-notes" className="label-kicker block mb-1.5">Instructions / Notes</label>
+              <textarea id="tasks-instructions-notes"
                 rows={3}
                 value={form.description}
                 onChange={(e) => setForm({ ...form, description: e.target.value })}

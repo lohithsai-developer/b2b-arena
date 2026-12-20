@@ -42,31 +42,11 @@ export function App() {
       ? parseRoutePath(window.location.pathname, window.location.search)
       : { section: 'overview' }
   );
-  const [bootLoading, setBootLoading] = useState(() => {
-    try {
-      return !sessionStorage.getItem('b2b_arena_booted');
-    } catch {
-      return false;
-    }
-  });
-
-  useEffect(() => {
-    if (!bootLoading) return;
-    const timer = setTimeout(() => {
-      try {
-        sessionStorage.setItem('b2b_arena_booted', '1');
-      } catch {
-        // ignore
-      }
-      setBootLoading(false);
-    }, 450);
-    return () => clearTimeout(timer);
-  }, [bootLoading]);
-
   // Listen to browser Back / Forward buttons
   useEffect(() => {
     const onPopState = () => {
       setRoute(parseRoutePath(window.location.pathname, window.location.search));
+      window.scrollTo(0, 0);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -82,6 +62,7 @@ export function App() {
       }
     }
     setRoute({ section, param: param || undefined });
+    window.scrollTo(0, 0);
   }, []);
 
   // Security guard: enforce role & event-level permissions on URL changes
@@ -163,10 +144,6 @@ export function App() {
       window.history.replaceState({}, '', '/overview');
     }
   }, [currentUser, isManager, isCoLead, route, state.events, state.chatGroups, navigate]);
-
-  if (bootLoading) {
-    return <BacktoBaseLoader fullScreen />;
-  }
 
   if (!currentUser) {
     return <LoginView />;

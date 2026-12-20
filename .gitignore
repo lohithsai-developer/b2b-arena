@@ -8,6 +8,8 @@ dist/
 .env.*
 server/.oauth-tokens.json
 *.oauth-tokens.json
+*.sqlite
+*.sqlite-*
 
 # Logs & OS files
 *.log

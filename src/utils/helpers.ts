@@ -1,19 +1,8 @@
 import type { ArenaEvent, MasterAttendee, Participant } from '../types';
 
 export function generateId(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-}
-
-export function generateTicketCode(eventName: string): string {
-  const initials = eventName
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 3)
-    .map((w) => w[0].toUpperCase())
-    .join('')
-    .replace(/[^A-Z]/g, '') || 'EVT';
-  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
-  return `B2B-${initials}-${rand}`;
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return prefix + '-' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export function formatDate(dateStr: string): string {
@@ -187,32 +176,36 @@ export function parseParticipantsCSV(text: string): Array<{
   linkedin: string;
   teamName?: string;
 }> {
-  const lines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return [];
-
-  const splitRow = (row: string): string[] => {
-    const out: string[] = [];
-    let cur = '';
-    let inQuotes = false;
-    for (let i = 0; i < row.length; i++) {
-      const ch = row[i];
-      if (ch === '"') {
-        inQuotes = !inQuotes;
-      } else if (ch === ',' && !inQuotes) {
-        out.push(cur.trim());
-        cur = '';
-      } else {
-        cur += ch;
-      }
-    }
-    out.push(cur.trim());
-    return out;
+  const records: string[][] = [];
+  let row: string[] = [], field = '', quoted = false;
+  const finishRow = () => {
+    row.push(field.trim());
+    if (row.some(Boolean)) records.push(row);
+    row = [];
+    field = '';
   };
-
-  const first = splitRow(lines[0]).map((h) => h.toLowerCase());
+  const input = text.replace(/^\uFEFF/, '');
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '"' && quoted && input[i + 1] === '"') {
+      field += '"';
+      i++;
+    } else if (ch === '"' && (quoted || !field.trim())) {
+      quoted = !quoted;
+    } else if (ch === ',' && !quoted) {
+      row.push(field.trim());
+      field = '';
+    } else if ((ch === '\n' || ch === '\r') && !quoted) {
+      finishRow();
+      if (ch === '\r' && input[i + 1] === '\n') i++;
+    } else {
+      field += ch;
+    }
+  }
+  if (quoted) throw Error('CSV has an unclosed quoted field.');
+  finishRow();
+  if (!records.length) return [];
+  const first = records[0].map((h) => h.toLowerCase());
   const looksLikeHeader =
     first.some((h) => h.includes('name')) ||
     first.some((h) => h.includes('email')) ||
@@ -247,11 +240,12 @@ export function parseParticipantsCSV(text: string): Array<{
     teamName?: string;
   }> = [];
 
-  for (let i = startRow; i < lines.length; i++) {
-    const cols = splitRow(lines[i]);
+  for (let i = startRow; i < records.length; i++) {
+    const cols = records[i];
     const name = nameIdx >= 0 ? cols[nameIdx] || '' : '';
     const email = emailIdx >= 0 ? cols[emailIdx] || '' : '';
-    const mobile = mobileIdx >= 0 ? cols[mobileIdx] || '' : '';
+    const rawMobile = mobileIdx >= 0 ? cols[mobileIdx] || '' : '';
+    const mobile = /^'\+[\d ()-]+$/.test(rawMobile) ? rawMobile.slice(1) : rawMobile;
     const linkedin = linkedinIdx >= 0 ? cols[linkedinIdx] || '' : '';
 
     let teamName = teamIdx >= 0 ? (cols[teamIdx] || '').trim() : '';
@@ -288,22 +282,42 @@ export function renderEmailTemplate(
     qr_code?: string;
     linkedin?: string;
     team_name?: string;
-  }
+  },
+  plainText = false
 ): string {
-  return html
-    .replaceAll('{{name}}', vars.name)
-    .replaceAll('{{email}}', vars.email || '')
-    .replaceAll('{{event_name}}', vars.event_name || '')
-    .replaceAll('{{event_date}}', vars.event_date || '')
-    .replaceAll('{{event_venue}}', vars.event_venue || '')
-    .replaceAll('{{ticket_id}}', vars.ticket_id || '')
-    .replaceAll('{{qr_code}}', vars.qr_code || '')
-    .replaceAll('{{linkedin}}', vars.linkedin || '')
-    .replaceAll('{{team_name}}', vars.team_name || 'Individual');
+  const values: Record<string, string> = {
+    ...vars,
+    team_name: vars.team_name || 'Individual',
+    linkedin: /^https?:\/\//i.test(vars.linkedin || '') ? vars.linkedin! : '',
+    qr_code: /^data:image\/png;base64,[a-z\d+/=]+$/i.test(vars.qr_code || '') ? vars.qr_code! : '',
+  };
+  const htmlEscape = (value: string) => value.replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[char]!);
+  return html.replace(/\{\{(name|email|event_name|event_date|event_venue|ticket_id|qr_code|linkedin|team_name)\}\}/g,
+    (_, key: string) => {
+      const value = values[key] || '';
+      return plainText || key === 'qr_code' ? value : htmlEscape(value);
+    });
+}
+
+export function escapeCSVCell(value: string): string {
+  const text = String(value ?? '');
+  const safe = /^[=+\-@]/.test(text.replace(/^[\s\p{Cc}]*/u, '')) ||
+    [9, 10, 13].includes(text.charCodeAt(0)) ? "'" + text : text;
+  return '"' + safe.replaceAll('"', '""') + '"';
+}
+
+export function markEmailDeliveries(
+  participants: Participant[], eventId: string, deliveredIds: Set<string>, sentAt: string
+): Participant[] {
+  return participants.map((p) =>
+    p.eventId === eventId && deliveredIds.has(p.id) ? { ...p, emailedAt: sentAt } : p
+  );
 }
 
 export function downloadCSV(filename: string, headers: string[], rows: string[][]): void {
-  const esc = (v: string) => `"${String(v ?? '').replaceAll('"', '""')}"`;
+  const esc = escapeCSVCell;
   const csv = [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);

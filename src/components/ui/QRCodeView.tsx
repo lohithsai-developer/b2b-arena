@@ -22,7 +22,7 @@ export const QRCodeView: React.FC<QRCodeViewProps> = ({
     let active = true;
     QRCode.toDataURL(value, {
       width: size * 2,
-      margin: 2,
+      margin: 4,
       color: {
         dark: '#111215',
         light: '#FFFFFF',
@@ -48,15 +48,15 @@ export const QRCodeView: React.FC<QRCodeViewProps> = ({
   };
 
   return (
-    <div className={`inline-flex flex-col items-center gap-3 ${className}`}>
+    <div className={`inline-flex max-w-full flex-col items-center gap-3 ${className}`}>
       <div
-        className="rounded-xl border border-border-subtle bg-white p-3 shadow-card"
-        style={{ width: size + 24, height: size + 24 }}
+        className="max-w-full aspect-square rounded-2xl border border-border-subtle bg-white p-3 shadow-card"
+        style={{ width: size + 24 }}
       >
         {dataUrl ? (
           <img
             src={dataUrl}
-            alt={`QR code for ${value}`}
+            alt="Admission QR code"
             width={size}
             height={size}
             className="h-full w-full rounded-md"

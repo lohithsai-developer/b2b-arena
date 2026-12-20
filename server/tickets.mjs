@@ -1,0 +1,171 @@
+import { createServer } from "node:http";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const digest = (value) => createHash("sha256").update(value).digest();
+const id = () => randomBytes(16).toString("hex");
+const eventKey = (event) => digest(event).toString("hex").slice(0, 32);
+const clean = (value) => typeof value === "string" && /^[\w-]{1,120}$/.test(value);
+
+export function ticketServer({ secret, accounts, file, now = Date.now, limit = 120 }) {
+  if (
+    !secret ||
+    secret.length < 32 ||
+    !Array.isArray(accounts) ||
+    !accounts.length ||
+    new Set(accounts.map((a) => a.id)).size !== accounts.length ||
+    new Set(accounts.map((a) => a.key)).size !== accounts.length ||
+    accounts.some(
+      (a) =>
+        a.role !== "organizer" &&
+        !(a.role === "staff" && Array.isArray(a.events) && a.events.every(clean)),
+    ) ||
+    accounts.some(
+      (a) => !clean(a.id) || typeof a.key !== "string" || a.key.length < 32 || a.key === secret,
+    )
+  )
+    throw Error(
+      "Configure TICKET_SECRET and STAFF_ACCOUNTS with independent keys (32+ characters).",
+    );
+  const db = new DatabaseSync(file);
+  db.exec(`PRAGMA busy_timeout=5000;
+    CREATE TABLE IF NOT EXISTS tickets (
+      registration TEXT PRIMARY KEY, event TEXT NOT NULL, ticket TEXT UNIQUE, code TEXT UNIQUE,
+      expires INTEGER, cancelled INTEGER DEFAULT 0, checked_in_at TEXT, checked_in_by TEXT);
+    CREATE TABLE IF NOT EXISTS scans (
+      time INTEGER, actor TEXT, event TEXT, ticket TEXT, result TEXT);
+    CREATE INDEX IF NOT EXISTS scan_window ON scans(actor,time);`);
+  const get = db.prepare("SELECT * FROM tickets WHERE registration=?");
+  const sign = (body) => createHmac("sha256", secret).update(body).digest("base64url");
+  function pass(row) {
+    const body = [row.ticket, eventKey(row.event), row.expires].join(".");
+    return { token: body + "." + sign(body), code: row.code };
+  }
+  function verify(event, input, actor) {
+    if (typeof input !== "string") return { result: "invalid" };
+    let token = input.trim();
+    if (/^[a-f0-9]{16}$/i.test(token)) {
+      const row = db.prepare("SELECT * FROM tickets WHERE code=?").get(token.toUpperCase());
+      if (!row) return { result: "invalid" };
+      token = pass(row).token;
+    }
+    const [ticket, scope, expiry, mac, ...extra] = token.split(".");
+    if (
+      extra.length ||
+      !mac ||
+      mac.length !== 43 ||
+      !/^[\w-]+$/.test(mac) ||
+      !timingSafeEqual(Buffer.from(mac), Buffer.from(sign([ticket, scope, expiry].join("."))))
+    )
+      return { result: "invalid" };
+    if (scope !== eventKey(event)) return { result: "wrong_event", ticket };
+    const row = db.prepare("SELECT * FROM tickets WHERE ticket=? AND event=?").get(ticket, event);
+    if (!row || row.cancelled) return { result: "cancelled", ticket };
+    if (row.expires <= now() || String(row.expires) !== expiry)
+      return { result: "expired", ticket };
+    const changed = db
+      .prepare(`UPDATE tickets SET checked_in_at=?,checked_in_by=?
+      WHERE ticket=? AND event=? AND cancelled=0 AND checked_in_at IS NULL AND expires>?`)
+      .run(new Date(now()).toISOString(), actor, ticket, event, now()).changes;
+    const saved = get.get(row.registration);
+    if (!saved.checked_in_at) return { result: "expired", ticket };
+    return {
+      result: changed ? "valid" : "duplicate",
+      ticket,
+      registration: row.registration,
+      checkedInAt: saved.checked_in_at,
+      checkedInBy: saved.checked_in_by,
+    };
+  }
+  function manage(action, event, ids) {
+    if (!Array.isArray(ids) || !ids.length || !ids.every(clean)) return null;
+    return ids.map((reg) => {
+      const old = get.get(reg);
+      if (old && old.event !== event) throw Error("Registration conflict");
+      if (action === "cancel") {
+        db.prepare("UPDATE tickets SET cancelled=1 WHERE registration=?").run(reg);
+        return null;
+      }
+      if (old && action === "issue") return pass(old);
+      db.prepare(`INSERT INTO tickets(registration,event,ticket,code,expires) VALUES(?,?,?,?,?)
+        ON CONFLICT(registration) DO UPDATE SET ticket=excluded.ticket,code=excluded.code,
+        expires=excluded.expires,cancelled=0`).run(
+        reg,
+        event,
+        id(),
+        randomBytes(8).toString("hex").toUpperCase(),
+        now() + 90 * 86400000,
+      );
+      return pass(get.get(reg));
+    });
+  }
+  const server = createServer(async (req, res) => {
+    const action = new URL(req.url, "http://localhost").pathname.split("/").pop();
+    const scan = action === "verify";
+    const user = accounts.find((a) =>
+      timingSafeEqual(digest(req.headers.authorization || ""), digest("Bearer " + a.key)),
+    );
+    const actor = user?.id || "anonymous";
+    let event = "";
+    function respond(status, data) {
+      if (scan)
+        db.prepare("INSERT INTO scans VALUES(?,?,?,?,?)").run(
+          now(),
+          actor,
+          event,
+          data.ticket || null,
+          data.result,
+        );
+      if (db.isTransaction) db.exec("COMMIT");
+      res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify(data));
+    }
+    try {
+      if (
+        scan && user &&
+        db
+          .prepare("SELECT count(*) n FROM scans WHERE actor=? AND time>? AND result!='rate_limited'")
+          .get(actor, now() - 60000).n >= limit
+      )
+        return respond(429, { result: "rate_limited" });
+      if (!user) return respond(401, { result: "unauthorized" });
+      if (req.method !== "POST" || !["verify", "issue", "cancel", "reissue"].includes(action))
+        return respond(400, { result: "invalid" });
+      let raw = "";
+      for await (const chunk of req) {
+        raw += chunk;
+        if (raw.length > (scan ? 2048 : 1000000)) return respond(413, { result: "invalid" });
+      }
+      const body = JSON.parse(raw) || {};
+      if (!clean(body.event)) return respond(400, { result: "invalid" });
+      event = body.event;
+      if (
+        user.role !== "organizer" &&
+        !(scan && user.role === "staff" && user.events?.includes(event))
+      )
+        return respond(403, { result: "forbidden" });
+      db.exec("BEGIN IMMEDIATE");
+      const data = scan ? verify(event, body.token, actor) : manage(action, event, body.ids);
+      if (!data) throw Error("Invalid registration");
+      respond(200, data);
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      if (!res.headersSent)
+        respond(error instanceof SyntaxError ? 400 : 500, {
+          result: error instanceof SyntaxError ? "invalid" : "unavailable",
+        });
+    }
+  });
+  server.on("close", () => db.close());
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  ticketServer({
+    secret: process.env.TICKET_SECRET,
+    accounts: JSON.parse(process.env.STAFF_ACCOUNTS || "[]"),
+    file: resolve("../arena-tickets.sqlite"),
+  }).listen(5175, "127.0.0.1");
+}

@@ -31,6 +31,7 @@ import {
 } from '../utils/helpers';
 import { EventStatusBadge } from './ui/RoleBadge';
 import { QRCodeView } from './ui/QRCodeView';
+import { ArenaIcon } from './ui/ArenaIcon';
 
 interface EventsViewProps {
   initialEventId?: string | null;
@@ -43,7 +44,7 @@ const EMPTY_FORM = {
   name: '',
   eventType: 'backtobase' as EventType,
   collegeName: '',
-  date: '2027-02-05',
+  date: '',
   time: '17:00',
   timezone: 'Asia/Kolkata',
   venue: '',
@@ -73,7 +74,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
     addParticipantsBulk,
     deleteParticipant,
     deleteAllEventParticipants,
-    toggleCheckIn,
+    processQRScan,
     revokeTicket,
     reissueTicket,
     sendMessage,
@@ -198,8 +199,25 @@ export const EventsView: React.FC<EventsViewProps> = ({
     setShowCreateModal(true);
   };
 
+  const [errors,setErrors] = useState<string[]>([]);
+  const summary = errors.length > 0 && (
+    <div role="alert" aria-live="assertive" tabIndex={-1} ref={node=>node?.focus()}
+      className="rounded-lg bg-red-50 p-3 text-sm text-red-800">
+      {errors.map(error=><p key={error}>{error}</p>)}
+    </div>
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Clear form errors when the form or event changes.
+  useEffect(()=>setErrors([]),[showCreateModal,showAddParticipant,selectedEventId]);
+
   const handleSaveClick = () => {
-    if (!form.name.trim() || !form.venue.trim() || !form.date) return;
+    const problems = [];
+    if (!form.name.trim()) problems.push('Enter an event name.');
+    if (!form.date) problems.push('Select an event date.');
+    if (!form.time) problems.push('Choose a start time.');
+    if (!form.venue.trim()) problems.push('Enter the venue.');
+    if (!Number.isInteger(form.capacity) || form.capacity < 1) problems.push('Capacity must be a positive whole number.');
+    setErrors(problems);
+    if (problems.length) return;
     if (editingEventId) {
       updateEvent(editingEventId, { ...form });
       setShowCreateModal(false);
@@ -253,10 +271,26 @@ export const EventsView: React.FC<EventsViewProps> = ({
     setEventStatus(evtId, nextStatus);
   };
 
-  const handleAddParticipant = (e: React.FormEvent) => {
+  const [saving, setSaving] = useState(false);
+  async function runTicket(action: () => Promise<unknown>) {
+    if (saving) return false;
+    setSaving(true);
+    try { await action(); return true; }
+    catch (error) { const message=error instanceof Error ? error.message : 'Ticket update failed.'; if (showAddParticipant) setErrors([message]); else window.alert(message); return false; }
+    finally { setSaving(false); }
+  }
+
+  const handleAddParticipant = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!selectedEvent || !pForm.name.trim() || !pForm.email.trim()) return;
-    addParticipant(selectedEvent.id, pForm);
+    if (!selectedEvent) return;
+    const existing = state.participants.filter(p=>p.eventId===selectedEvent.id);
+    const validation = validateParticipantImport([pForm],existing);
+    const problems = [...validation.rejected,...validation.duplicates].map(row=>row.reason);
+    if (!e.currentTarget.querySelector<HTMLInputElement>('input[type=url]')?.validity.valid)
+      problems.push('Enter a complete LinkedIn URL including https://.');
+    setErrors(problems);
+    if (problems.length) return;
+    if (!await runTicket(()=>addParticipant(selectedEvent.id, pForm))) return;
     setPForm({ name: '', email: '', mobile: '', linkedin: '', teamName: '' });
     setShowAddParticipant(false);
     setUploadNotice(`Added ${pForm.name.trim()} with an opaque unique QR pass.`);
@@ -264,10 +298,18 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
   const handleCSVUpload = (file: File) => {
     if (!selectedEvent) return;
+    setImportPreview(null);
+    setUploadNotice('');
     const reader = new FileReader();
     reader.onload = () => {
       const text = String(reader.result || '');
-      const rows = parseParticipantsCSV(text);
+      let rows: ReturnType<typeof parseParticipantsCSV>;
+      try {
+        rows = parseParticipantsCSV(text);
+      } catch (error) {
+        setUploadNotice(error instanceof Error ? error.message : 'Could not read the CSV file.');
+        return;
+      }
       if (rows.length === 0) {
         setUploadNotice('No valid participant rows found in the uploaded CSV file.');
         return;
@@ -276,12 +318,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
       const validation = validateParticipantImport(rows, existing);
       setImportPreview(validation);
     };
+    reader.onerror = () => setUploadNotice('Could not read the CSV file.');
     reader.readAsText(file);
   };
 
   const handleCommitImport = () => {
     if (!selectedEvent || !importPreview) return;
-    const res = addParticipantsBulk(selectedEvent.id, importPreview.valid);
+    void runTicket(async () => {
+    const res = await addParticipantsBulk(selectedEvent.id, importPreview.valid);
     setUploadNotice(
       `Imported ${res.added} participant${res.added === 1 ? '' : 's'} with unique QR codes` +
         (importPreview.duplicates.length > 0
@@ -292,6 +336,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
           : '.')
     );
     setImportPreview(null);
+    });
   };
 
   const handleDownloadSampleCSV = () => {
@@ -354,10 +399,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
     });
   };
 
-  const handleConfirmDeleteEvent = () => {
+  const handleConfirmDeleteEvent = async () => {
     if (!eventToDelete) return;
     const deletedName = eventToDelete.name;
-    deleteEvent(eventToDelete.id);
+    if (!await runTicket(()=>deleteEvent(eventToDelete.id))) return;
     if (selectedEventId === eventToDelete.id) {
       setSelectedEventId(null);
       onClearInitialEvent?.();
@@ -367,9 +412,8 @@ export const EventsView: React.FC<EventsViewProps> = ({
   };
 
   const deleteModal = eventToDelete ? (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[1px]"
-      role="dialog"
+    <dialog ref={node=>{ if(node && !node.open) node.showModal(); }}
+          onCancel={()=>setEventToDelete(null)} className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none items-center justify-center bg-ink/45 p-3"
       aria-modal="true"
       aria-label={`Delete ${eventToDelete.name}`}
     >
@@ -426,7 +470,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   ) : null;
 
   // Detail View for a single event
@@ -584,7 +628,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </p>
               <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-white">
                 <div
-                  className="h-full rounded-full bg-brand-orange transition-all"
+                  className="h-full rounded-full bg-brand-orange transition-colors"
                   style={{ width: `${pct}%` }}
                 />
               </div>
@@ -716,7 +760,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
         {/* Participants Toolbar */}
         <section className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
             <div>
               <p className="label-kicker">Event Registration Snapshot & QR Passes</p>
               <h2 className="mt-0.5 font-display text-xl font-semibold text-ink">
@@ -786,48 +830,54 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
           {/* Add Participant inline form */}
           {isManager && showAddParticipant && (
-            <form onSubmit={handleAddParticipant} className="card-surface p-4 space-y-3">
+            <form noValidate onSubmit={handleAddParticipant} className="card-surface p-4 space-y-3">
               <p className="font-display text-sm font-semibold text-ink">
                 Add Participant to {selectedEvent.name}
               </p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              {summary}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                <label className="grid gap-1 text-sm font-medium">Team name (optional)
                 <input
                   type="text"
-                  placeholder="Team name (optional)"
+                  autoComplete="organization"
                   value={pForm.teamName}
                   onChange={(e) => setPForm({ ...pForm, teamName: e.target.value })}
                   className="input-field"
-                />
+                /></label>
+                <label className="grid gap-1 text-sm font-medium">Full name *
                 <input
                   type="text"
-                  placeholder="Full name *"
+                  autoComplete="name"
                   value={pForm.name}
                   onChange={(e) => setPForm({ ...pForm, name: e.target.value })}
                   className="input-field"
                   required
-                />
+                /></label>
+                <label className="grid gap-1 text-sm font-medium">Email address *
                 <input
                   type="email"
-                  placeholder="Email address *"
+                  autoComplete="email"
                   value={pForm.email}
                   onChange={(e) => setPForm({ ...pForm, email: e.target.value })}
                   className="input-field"
                   required
-                />
+                /></label>
+                <label className="grid gap-1 text-sm font-medium">Mobile number
                 <input
                   type="tel"
-                  placeholder="Mobile number"
+                  autoComplete="tel"
                   value={pForm.mobile}
                   onChange={(e) => setPForm({ ...pForm, mobile: e.target.value })}
                   className="input-field"
-                />
+                /></label>
+                <label className="grid gap-1 text-sm font-medium">LinkedIn URL
                 <input
                   type="url"
-                  placeholder="LinkedIn URL"
+                  autoComplete="url"
                   value={pForm.linkedin}
                   onChange={(e) => setPForm({ ...pForm, linkedin: e.target.value })}
                   className="input-field"
-                />
+                /></label>
               </div>
               <div className="flex justify-end gap-2">
                 <button
@@ -837,19 +887,20 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 >
                   Cancel
                 </button>
-                <button type="submit" className="btn-primary py-2 text-xs">
-                  Save & Generate QR
+                <button disabled={saving} type="submit" className="btn-primary py-2 text-xs">
+                  {saving ? 'Creating pass…' : 'Save & generate QR'}
                 </button>
               </div>
             </form>
           )}
 
           {/* Search */}
+          <label htmlFor="participant-search" className="block text-sm font-medium">Find a participant</label>
           <div className="relative max-w-sm">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle" />
             <input
               type="text"
-              value={participantSearch}
+              id="participant-search" value={participantSearch}
               onChange={(e) => setParticipantSearch(e.target.value)}
               placeholder="Search team, name, contact, or ticket ID…"
               className="input-field pl-9"
@@ -857,7 +908,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
           </div>
 
           {/* Mobile Participant Cards */}
-          <div className="space-y-2.5 sm:hidden">
+          <div className="space-y-2.5 xl:hidden">
             {eventParticipants.map((p) => {
               const isRevoked = p.ticketStatus === 'revoked';
               return (
@@ -909,14 +960,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
                           <>
                             <button
                               type="button"
-                              onClick={() => toggleCheckIn(p.id)}
+                              disabled={saving || p.checkedIn || !p.ticketToken || p.ticketStatus === "revoked"} onClick={() => runTicket(async()=>{ const result = await processQRScan(p.eventId,p.ticketToken!); setUploadNotice(result.ticketCode+" "+result.message); })}
                               className="btn-secondary min-h-[36px] px-3 py-1 text-xs"
                             >
-                              {p.checkedIn ? 'Undo' : 'Check in'}
+                              {p.checkedIn ? 'Checked in' : 'Check in'}
                             </button>
                             <button
                               type="button"
-                              onClick={() => deleteParticipant(p.id)}
+                              disabled={saving} onClick={() => runTicket(()=>deleteParticipant(p.id))}
                               className="btn-icon hover:bg-red-50 hover:text-red-700"
                               aria-label={`Remove ${p.name}`}
                             >
@@ -938,7 +989,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
           </div>
 
           {/* Desktop Participants table */}
-          <div className="hidden sm:block card-surface overflow-hidden">
+          <div className="hidden xl:block card-surface overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-border-subtle bg-canvas-subtle/70">
@@ -1044,14 +1095,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
                                 <>
                                   <button
                                     type="button"
-                                    onClick={() => toggleCheckIn(p.id)}
+                                    disabled={saving || p.checkedIn || !p.ticketToken || p.ticketStatus === "revoked"} onClick={() => runTicket(async()=>{ const result = await processQRScan(p.eventId,p.ticketToken!); setUploadNotice(result.ticketCode+" "+result.message); })}
                                     className="whitespace-nowrap rounded-lg border border-border-subtle px-2.5 py-1 text-[11px] font-semibold text-ink-secondary hover:bg-canvas-subtle"
                                   >
-                                    {p.checkedIn ? 'Undo' : 'Check in'}
+                                    {p.checkedIn ? 'Checked in' : 'Check in'}
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => deleteParticipant(p.id)}
+                                    disabled={saving} onClick={() => runTicket(()=>deleteParticipant(p.id))}
                                     className="rounded-lg p-1.5 text-ink-subtle hover:bg-red-50 hover:text-red-700"
                                     aria-label={`Remove ${p.name}`}
                                   >
@@ -1089,9 +1140,8 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
         {/* CSV Import Preview & Validation Modal */}
         {importPreview && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[1px]"
-            role="dialog"
+          <dialog ref={node=>{ if(node && !node.open) node.showModal(); }}
+          onCancel={()=>setImportPreview(null)} className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none items-center justify-center bg-ink/45 p-3"
             aria-modal="true"
             aria-label="CSV Import Preview"
           >
@@ -1182,23 +1232,21 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={importPreview.valid.length === 0}
+                  disabled={saving || importPreview.valid.length === 0}
                   onClick={handleCommitImport}
                   className="btn-primary text-xs"
                 >
-                  Import {importPreview.valid.length} Valid Row
-                  {importPreview.valid.length === 1 ? '' : 's'}
+                  {saving ? 'Creating passes…' : `Import ${importPreview.valid.length} valid rows`}
                 </button>
               </div>
             </div>
-          </div>
+          </dialog>
         )}
 
         {/* QR Pass Modal with Revoke / Reissue */}
         {activeQrParticipant && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[1px]"
-            role="dialog"
+          <dialog ref={node=>{ if(node && !node.open) node.showModal(); }}
+          onCancel={()=>setQrParticipant(null)} className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none items-center justify-center bg-ink/45 p-3"
             aria-modal="true"
             aria-label={`QR Pass for ${activeQrParticipant.name}`}
           >
@@ -1206,7 +1254,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               <div className="flex items-start justify-between">
                 <div className="text-left">
                   <p className="label-kicker">
-                    b2b arena · Pass v{activeQrParticipant.ticketVersion}
+                    B2B ARENA · Pass v{activeQrParticipant.ticketVersion}
                   </p>
                   <h3 className="mt-1 font-display text-xl font-semibold text-ink">
                     {activeQrParticipant.name}
@@ -1224,15 +1272,16 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </div>
 
               <div className="mt-5 flex justify-center">
-                <QRCodeView
-                  value={activeQrParticipant.ticketCode}
-                  size={180}
+                {activeQrParticipant.ticketToken && activeQrParticipant.ticketStatus === 'active' ? <QRCodeView
+                  key={activeQrParticipant.ticketToken}
+                  value={activeQrParticipant.ticketToken}
+                  size={260}
                   downloadName={
                     activeQrParticipant.ticketStatus === 'active'
                       ? `${activeQrParticipant.name.replace(/\s+/g, '-')}-${activeQrParticipant.ticketCode}`
                       : undefined
                   }
-                />
+                /> : <p role="status">{activeQrParticipant.ticketStatus === 'revoked' ? 'Pass cancelled' : 'Unsigned pass. Ask an organizer to reissue.'}</p>}
               </div>
 
               <p
@@ -1249,11 +1298,11 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </p>
 
               {isManager && (
-                <div className="mt-5 flex items-center justify-center gap-2 border-t border-border-subtle pt-4">
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2 border-t border-border-subtle pt-4">
                   {activeQrParticipant.ticketStatus === 'active' && (
                     <button
                       type="button"
-                      onClick={() => revokeTicket(activeQrParticipant.id)}
+                      disabled={saving} onClick={() => runTicket(()=>revokeTicket(activeQrParticipant.id))}
                       className="btn-ghost border border-red-200 py-1.5 text-xs text-red-700 hover:bg-red-50"
                     >
                       <Ban className="h-3.5 w-3.5" />
@@ -1262,7 +1311,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => reissueTicket(activeQrParticipant.id)}
+                    disabled={saving} onClick={() => runTicket(()=>reissueTicket(activeQrParticipant.id))}
                     className="btn-secondary py-1.5 text-xs"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
@@ -1271,15 +1320,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 </div>
               )}
             </div>
-          </div>
+          </dialog>
         )}
 
         {deleteModal}
 
         {confirmDeleteAllParts && (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[1px]"
-            role="dialog"
+          <dialog ref={node=>{ if(node && !node.open) node.showModal(); }}
+          onCancel={()=>setConfirmDeleteAllParts(false)} className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none items-center justify-center bg-ink/45 p-3"
             aria-modal="true"
             aria-label="Delete all participants"
           >
@@ -1322,9 +1370,9 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     const count = allForEvent.length;
-                    deleteAllEventParticipants(selectedEvent.id);
+                    if (!await runTicket(()=>deleteAllEventParticipants(selectedEvent.id))) return;
                     setConfirmDeleteAllParts(false);
                     setUploadNotice(`Deleted all ${count} participant(s) from "${selectedEvent.name}".`);
                   }}
@@ -1335,7 +1383,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 </button>
               </div>
             </div>
-          </div>
+          </dialog>
         )}
       </div>
     );
@@ -1343,7 +1391,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
   // Events Index View
   return (
-    <div className="space-y-6">
+    <div className="event-directory space-y-6">
       <header className="flex flex-col gap-4 border-b border-border-subtle pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="label-kicker">Event Directory</p>
@@ -1366,12 +1414,12 @@ export const EventsView: React.FC<EventsViewProps> = ({
       </header>
 
       {/* Filter pills */}
-      <div className="flex flex-nowrap items-center gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
-        {(['all', 'published', 'draft', 'completed', 'archived'] as const).map((s) => (
+      <div className="flex flex-wrap items-center gap-2 pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
+        {(['all', 'live', 'published', 'draft', 'completed', 'archived'] as const).map((s) => (
           <button
             key={s}
             type="button"
-            onClick={() => setStatusFilter(s)}
+            aria-pressed={s === statusFilter} onClick={() => setStatusFilter(s)}
             className={`min-h-[38px] shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold capitalize transition-colors ${
               statusFilter === s
                 ? 'bg-canvas-dark text-white'
@@ -1390,14 +1438,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
       </div>
 
       {/* Event Cards */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div className="event-grid grid grid-cols-1 gap-4">
         {filteredEvents.map((evt) => {
           const evtParts = state.participants.filter((p) => p.eventId === evt.id);
           const checked = evtParts.filter((p) => p.checkedIn).length;
           return (
             <div
               key={evt.id}
-              className="card-surface flex flex-col justify-between p-5 transition-shadow hover:shadow-elevated"
+              className="event-card card-surface flex flex-col p-5"
             >
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1416,26 +1464,21 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   <span className="text-[11px] font-medium text-ink-subtle">{evt.category}</span>
                 </div>
 
-                <h2 className="mt-3 font-display text-xl font-semibold text-ink">
-                  {evt.name}
-                </h2>
+                <div className="mt-4 flex items-center gap-3">
+                  <ArenaIcon name="events" className="h-11 w-11" />
+                  <h2 className="font-display text-xl font-semibold leading-tight text-ink">{evt.name}</h2>
+                </div>
                 <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-ink-muted">
                   {evt.description}
                 </p>
 
-                <div className="mt-4 space-y-1.5 text-xs text-ink-secondary">
-                  <p className="flex items-center gap-2">
-                    <CalendarDays className="h-3.5 w-3.5 text-brand-orange-ink" />
-                    {formatDate(evt.date)} · {formatTime(evt.time)}
-                  </p>
-                  <p className="flex items-center gap-2">
-                    <MapPin className="h-3.5 w-3.5 text-brand-teal" />
-                    {evt.venue}, {evt.city}
-                  </p>
-                </div>
+                <dl className="event-meta mt-4">
+                  <div><dt>Date &amp; time</dt><dd>{formatDate(evt.date)} · {formatTime(evt.time)}</dd></div>
+                  <div><dt>Venue</dt><dd>{evt.venue}, {evt.city}</dd></div>
+                </dl>
               </div>
 
-              <div className="mt-5 flex items-center justify-between border-t border-border-subtle pt-4">
+              <div className="mt-5 flex flex-wrap gap-3 items-center justify-between border-t border-border-subtle pt-4">
                 <div className="text-xs">
                   <span className="font-semibold text-ink">{checked}/{evtParts.length}</span>{' '}
                   <span className="text-ink-subtle">checked in · cap {evt.capacity}</span>
@@ -1445,19 +1488,18 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setEventToDelete(evt)}
-                      className="btn-danger text-xs"
+                      className="event-delete text-xs font-semibold"
                       aria-label={`Delete ${evt.name}`}
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
                       Delete
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => selectEvent(evt.id)}
-                    className="btn-secondary py-1.5 text-xs"
+                    className="btn-primary py-1.5 text-xs"
                   >
-                    Open Event
+                    Open event
                   </button>
                 </div>
               </div>
@@ -1475,16 +1517,15 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
       {/* Create / Edit Event Modal */}
       {showCreateModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[1px]"
-          role="dialog"
+        <dialog ref={node=>{ if(node && !node.open) node.showModal(); }}
+          onCancel={()=>setShowCreateModal(false)} className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none items-center justify-center bg-ink/45 p-3"
           aria-modal="true"
           aria-label={editingEventId ? 'Edit Event' : 'Create New Event'}
         >
-          <div className="card-surface max-h-[92vh] w-full max-w-xl overflow-y-auto p-6 shadow-elevated">
+          <form noValidate onSubmit={e=>{e.preventDefault();handleSaveClick();}} className="card-surface max-h-[92vh] w-full max-w-xl overflow-y-auto p-4 sm:p-6 shadow-elevated">
             <div className="flex items-start justify-between border-b border-border-subtle pb-4">
               <div>
-                <p className="label-kicker">b2b arena · Event Builder</p>
+                <p className="label-kicker">B2B ARENA · Event Builder</p>
                 <h2 className="mt-1 font-display text-2xl font-semibold text-ink">
                   {editingEventId ? 'Edit Event' : 'Create New Event'}
                 </h2>
@@ -1499,13 +1540,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </button>
             </div>
 
+            {summary}
             <div className="mt-5 space-y-4">
               <div>
                 <label className="label-kicker block mb-1.5" htmlFor="evt-name">
                   Event Name *
                 </label>
                 <input
-                  id="evt-name"
+                  id="evt-name" autoComplete="off"
                   type="text"
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -1555,7 +1597,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     College / Campus Name
                   </label>
                   <input
-                    id="evt-college"
+                    id="evt-college" autoComplete="organization"
                     type="text"
                     value={form.collegeName}
                     onChange={(e) => setForm({ ...form, collegeName: e.target.value })}
@@ -1584,7 +1626,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     Start Time
                   </label>
                   <input
-                    id="evt-time"
+                    id="evt-time" required
                     type="time"
                     value={form.time}
                     onChange={(e) => setForm({ ...form, time: e.target.value })}
@@ -1596,7 +1638,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     Capacity
                   </label>
                   <input
-                    id="evt-cap"
+                    id="evt-cap" required
                     type="number"
                     min={1}
                     value={form.capacity}
@@ -1612,7 +1654,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     Venue *
                   </label>
                   <input
-                    id="evt-venue"
+                    id="evt-venue" autoComplete="street-address"
                     type="text"
                     value={form.venue}
                     onChange={(e) => setForm({ ...form, venue: e.target.value })}
@@ -1678,22 +1720,20 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 Cancel
               </button>
               <button
-                type="button"
-                onClick={handleSaveClick}
+                type="submit"
                 className="btn-primary text-xs"
               >
                 Save Event
               </button>
             </div>
-          </div>
-        </div>
+          </form>
+        </dialog>
       )}
 
       {/* Confirm Inform Team Modal after clicking Save Event */}
       {showInformConfirm && (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-ink/50 p-4 backdrop-blur-[1px]"
-          role="dialog"
+        <dialog ref={node=>{ if(node && !node.open) node.showModal(); }}
+          onCancel={()=>setShowInformConfirm(false)} className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none items-center justify-center bg-ink/45 p-3"
           aria-modal="true"
           aria-label="Inform Team Confirmation"
         >
@@ -1733,7 +1773,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </dialog>
       )}
 
       {deleteModal}

@@ -18,6 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
+import { emailRequest, emailStatus } from '../utils/email';
 import { DEFAULT_TICKET_TEMPLATE } from '../data/seed';
 import {
   buildMasterAttendees,
@@ -124,7 +125,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
   });
 
   useEffect(() => {
-    fetch('/api/oauth/status')
+    emailStatus()
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) {
@@ -201,8 +202,8 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
 
   const everyoneCount = useMemo(() => {
     const emails = new Set<string>();
-    attendeeRecipients.forEach((r) => emails.add(r.email.toLowerCase()));
-    activeTeamRecipients.forEach((r) => emails.add(r.email.toLowerCase()));
+    attendeeRecipients.forEach((r) => { emails.add(r.email.toLowerCase()); });
+    activeTeamRecipients.forEach((r) => { emails.add(r.email.toLowerCase()); });
     return emails.size;
   }, [attendeeRecipients, activeTeamRecipients]);
 
@@ -211,7 +212,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
       state.participants.find((p) => p.eventId === selectedEventId) || {
         name: 'Ananya Rao',
         email: 'ananya.rao@example.com',
-        ticketCode: 'B2B-DEMO-101A',
+        ticketCode: '', ticketToken: '',
         linkedin: 'https://linkedin.com/in/ananya-rao-hyd',
         teamName: 'Team Phoenix',
       },
@@ -224,14 +225,15 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
       setSampleQrDataUrl('');
       return;
     }
-    QRCode.toDataURL(sampleParticipant.ticketCode, {
+    if (!sampleParticipant.ticketToken) { setSampleQrDataUrl(''); return; }
+    QRCode.toDataURL(sampleParticipant.ticketToken, {
       width: 240,
-      margin: 1,
+      margin: 4,
       color: { dark: '#111215', light: '#FFFFFF' },
     })
       .then(setSampleQrDataUrl)
       .catch(() => setSampleQrDataUrl(''));
-  }, [sampleParticipant.ticketCode, isGeneralMode]);
+  }, [sampleParticipant.ticketToken, isGeneralMode]);
 
   // Sync template editor when switching event or selecting a template
   useEffect(() => {
@@ -340,7 +342,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
           id: t.id,
           name: t.name,
           email: t.email,
-          ticketCode: 'BROADCAST',
+          ticketCode: 'BROADCAST', ticketToken: undefined, ticketStatus: undefined,
         }))
       : state.participants.filter((p) => {
           if (p.eventId !== selectedEventId) return false;
@@ -366,13 +368,14 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
               return {
                 id: p.id,
                 to: p.email,
-                subject: renderEmailTemplate(activeTpl!.subject, vars),
+                subject: renderEmailTemplate(activeTpl!.subject, vars, true),
                 html: renderEmailTemplate(activeTpl!.htmlBody, vars),
               };
             }
-            const qrDataUrl = await QRCode.toDataURL(p.ticketCode, {
+            if (!p.ticketToken || p.ticketStatus !== 'active') throw Error('Reissue unsigned or cancelled passes before sending.');
+            const qrDataUrl = await QRCode.toDataURL(p.ticketToken, {
               width: 280,
-              margin: 1,
+              margin: 4,
               color: { dark: '#111215', light: '#FFFFFF' },
             });
             const participant = p as typeof p & { linkedin?: string; teamName?: string };
@@ -389,21 +392,16 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
             return {
               id: p.id,
               to: p.email,
-              subject: renderEmailTemplate(activeTpl!.subject, vars),
+              subject: renderEmailTemplate(activeTpl!.subject, vars, true),
               html: renderEmailTemplate(activeTpl!.htmlBody, vars),
             };
           })
         );
 
-        const resp = await fetch('/api/email/send', {
+        const data = await emailRequest('/api/email/send', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ messages: payloadMessages }),
         });
-        const data = await resp.json();
-        if (!resp.ok) {
-          throw new Error(data.error || 'Gmail API send failed.');
-        }
 
         const resultMap = new Map<string, { ok: boolean; error?: string }>(
           (data.results || []).map((r: { id: string; ok: boolean; error?: string }) => [r.id, r])
@@ -413,9 +411,10 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
           eventId: selectedEventId,
           templateId: templateIdToUse,
           audience: isGeneralMode ? generalAudience : audience,
+          successfulIds: targets.filter((t) => resultMap.get(t.id)?.ok).map((t) => t.id),
+          attemptedCount: targets.length,
           ...(isGeneralMode
             ? {
-                recipientCountOverride: targets.length,
                 eventNameOverride: 'Generalised Broadcast',
               }
             : {}),
@@ -448,34 +447,8 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
       }
     }
 
-    setTimeout(() => {
-      const log = dispatchEmailCampaign({
-        eventId: selectedEventId,
-        templateId: templateIdToUse,
-        audience: isGeneralMode ? generalAudience : audience,
-        ...(isGeneralMode
-          ? {
-              recipientCountOverride: targets.length,
-              eventNameOverride: 'Generalised Broadcast',
-            }
-          : {}),
-      });
-      setSending(false);
-      setSentRecipients(
-        targets.map((t) => ({
-          id: t.id,
-          name: t.name,
-          email: t.email,
-          ticketCode: t.ticketCode,
-          ok: true,
-        }))
-      );
-      setSendResult(
-        `Simulated ${log.recipientCount} email${
-          log.recipientCount === 1 ? '' : 's'
-        } for "${log.eventName}". Connect Gmail in Email Credentials for real inbox delivery.`
-      );
-    }, 450);
+    setSending(false);
+    setSendError('Connect Gmail in Email Credentials before sending. No emails were sent.');
   };
 
   // STEP 1: Select an Event or Generalised Broadcast first
@@ -494,7 +467,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
                 }`}
               >
                 {oauthStatus.authorized
-                  ? `Gmail Connected (${oauthStatus.connectedEmail})`
+                  ? oauthStatus.connectedEmail ? `Gmail Connected (${oauthStatus.connectedEmail})` : 'Gmail Connected'
                   : 'Gmail Not Connected'}
               </span>
             </div>
@@ -647,7 +620,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
             }`}
           >
             {oauthStatus.authorized
-              ? `Gmail Connected (${oauthStatus.connectedEmail})`
+              ? oauthStatus.connectedEmail ? `Gmail Connected (${oauthStatus.connectedEmail})` : 'Gmail Connected'
               : 'Authorize Gmail in Email Credentials →'}
           </button>
         )}
@@ -756,8 +729,8 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
             <div className="card-surface p-4 space-y-3 lg:col-span-6">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="label-kicker block mb-1">Template Name</label>
-                  <input
+                  <label htmlFor="emailautomation-template-name" className="label-kicker block mb-1">Template Name</label>
+                  <input id="emailautomation-template-name"
                     type="text"
                     value={tplName}
                     onChange={(e) => setTplName(e.target.value)}
@@ -765,8 +738,8 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="label-kicker block mb-1">Email Subject Line</label>
-                  <input
+                  <label htmlFor="emailautomation-email-subject-line" className="label-kicker block mb-1">Email Subject Line</label>
+                  <input id="emailautomation-email-subject-line"
                     type="text"
                     value={tplSubject}
                     onChange={(e) => setTplSubject(e.target.value)}
@@ -792,8 +765,8 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
               </div>
 
               <div>
-                <label className="label-kicker block mb-1">HTML Body</label>
-                <textarea
+                <label htmlFor="emailautomation-html-body" className="label-kicker block mb-1">HTML Body</label>
+                <textarea id="emailautomation-html-body"
                   value={tplHtml}
                   onChange={(e) => setTplHtml(e.target.value)}
                   rows={16}
@@ -892,8 +865,8 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="label-kicker block mb-1.5">Email Template</label>
-                <select
+                <label htmlFor="emailautomation-email-template" className="label-kicker block mb-1.5">Email Template</label>
+                <select id="emailautomation-email-template"
                   aria-label="Email Template"
                   value={selectedTplId}
                   onChange={(e) => {
@@ -913,9 +886,9 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
                 </select>
               </div>
               <div>
-                <label className="label-kicker block mb-1.5">Target Audience</label>
+                <label htmlFor="emailautomation-target-audience" className="label-kicker block mb-1.5">Target Audience</label>
                 {isGeneralMode ? (
-                  <select
+                  <select id="emailautomation-target-audience"
                     aria-label="Target Audience"
                     value={generalAudience}
                     onChange={(e) => setGeneralAudience(e.target.value as GeneralAudience)}
@@ -932,7 +905,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
                     </option>
                   </select>
                 ) : (
-                  <select
+                  <select id="emailautomation-target-audience"
                     aria-label="Target Audience"
                     value={audience}
                     onChange={(e) => setAudience(e.target.value as 'all' | 'pending' | 'unemailed')}
@@ -1037,8 +1010,8 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <p className="truncate text-xs font-semibold text-ink">{log.templateName}</p>
-                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold uppercase text-emerald-800">
-                        {log.recipientCount} sent
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${log.status === 'partial' ? 'bg-brand-amber-light text-ink' : 'bg-emerald-50 text-emerald-800'}`}>
+                        {log.recipientCount} sent{log.status === 'partial' ? ' · partial' : ''}
                       </span>
                     </div>
                     <p className="mt-1 text-[11px] text-ink-subtle">

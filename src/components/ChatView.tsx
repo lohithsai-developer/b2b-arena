@@ -1,535 +1,307 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ChevronDown,
-  Hash,
-  Megaphone,
-  MessageSquare,
-  Pin,
-  Plus,
-  Send,
-  Trash2,
-  Users,
-  X,
-} from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Check, ChevronDown, MoreHorizontal, Pin, Plus, Search, Send, Trash2 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
+import { ROLE_LABELS } from '../data/seed';
 import type { Role } from '../types';
-import { formatTimestamp } from '../utils/helpers';
-import { RoleBadge } from './ui/RoleBadge';
-
-function getInitials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((n) => n[0].toUpperCase())
-    .join('');
-}
-
-const AVATAR_STYLES: Record<Role, string> = {
-  admin: 'bg-canvas-dark text-white',
-  team_lead: 'bg-brand-orange text-white',
-  co_lead: 'bg-brand-teal text-white',
-  volunteer: 'bg-brand-amber text-ink',
-  partner: 'bg-canvas-subtle text-ink-secondary',
-};
+import { ArenaIcon, type ArenaIconName } from './ui/ArenaIcon';
+import './chat.css';
 
 interface ChatViewProps {
   initialChannel?: string | null;
   onSelectChannel?: (channel: string) => void;
 }
 
+interface Channel {
+  id: string;
+  name: string;
+  description: string;
+  icon: ArenaIconName;
+}
+
+const WORKSPACE_CHANNELS: Channel[] = [
+  { id: 'general', name: 'General Hub', description: 'Team coordination across all events', icon: 'chat' },
+  { id: 'announcements', name: 'Announcements', description: 'Official updates and event broadcasts', icon: 'mail' },
+];
+
+const AVATAR_STYLES: Record<Role, string> = {
+  admin: 'chat-avatar-admin',
+  team_lead: 'chat-avatar-lead',
+  co_lead: 'chat-avatar-colead',
+  volunteer: 'chat-avatar-volunteer',
+  partner: 'chat-avatar-partner',
+};
+
+function initials(name: string) {
+  return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('');
+}
+
+function dayLabel(date: string) {
+  const value = new Date(date);
+  if (Number.isNaN(value.getTime())) return '';
+  if (value.toDateString() === new Date().toDateString()) return 'Today';
+  return value.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function messageTime(date: string) {
+  const value = new Date(date);
+  return Number.isNaN(value.getTime()) ? '' : value.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+}
+
 export const ChatView: React.FC<ChatViewProps> = ({ initialChannel, onSelectChannel }) => {
-  const {
-    state,
-    currentUser,
-    isManager,
-    sendMessage,
-    togglePinMessage,
-    deleteMessage,
-    addChatGroup,
-    removeChatGroup,
-  } = useArena();
+  const { state, currentUser, isManager, sendMessage, togglePinMessage, deleteMessage, addChatGroup, removeChatGroup } = useArena();
   const [channel, setChannel] = useState(initialChannel || 'general');
-
-  useEffect(() => {
-    if (initialChannel) setChannel(initialChannel);
-  }, [initialChannel]);
-
-  const selectChannel = (ch: string) => {
-    setChannel(ch);
-    setMobileChannelsOpen(false);
-    onSelectChannel?.(ch);
-  };
-  const [draft, setDraft] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [pinOnSend, setPinOnSend] = useState(false);
-  const [showAddGroup, setShowAddGroup] = useState(false);
-  const [mobileChannelsOpen, setMobileChannelsOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [channelsOpen, setChannelsOpen] = useState(false);
+  const [addingGroup, setAddingGroup] = useState(false);
   const [groupName, setGroupName] = useState('');
-  const [groupDesc, setGroupDesc] = useState('');
-  const feedEndRef = useRef<HTMLDivElement>(null);
+  const [groupDescription, setGroupDescription] = useState('');
+  const [confirmation, setConfirmation] = useState<{ kind: 'message' | 'group'; id: string; name: string } | null>(null);
+  const feedRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const pickerRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const lastChannel = useRef<string | null>(null);
+  const atBottom = useRef(true);
   const isAdmin = currentUser?.role === 'admin';
+  const draft = drafts[channel] || '';
 
-  const visibleEvents = useMemo(() => {
-    if (isManager || !currentUser) return state.events;
-    return state.events.filter(
-      (e) => e.status !== 'draft' && e.assignedVolunteerIds.includes(currentUser.id)
-    );
-  }, [state.events, isManager, currentUser]);
-
-  const coreChannels = useMemo(
-    () => [
-      {
-        id: 'announcements',
-        label: 'Announcements',
-        desc: 'Official updates & event broadcasts',
-        icon: Megaphone,
-      },
-      {
-        id: 'general',
-        label: 'General Hub',
-        desc: 'Team coordination across all events',
-        icon: Hash,
-      },
-    ],
-    []
-  );
-
-  const eventChannels = useMemo(
-    () =>
-      visibleEvents.map((e) => ({
-        id: e.id,
-        label: e.name,
-        desc: `${e.venue} · ${e.city}`,
-        icon: Hash,
-      })),
-    [visibleEvents]
-  );
-
-  const customGroups = useMemo(
-    () =>
-      (state.chatGroups || []).map((g) => ({
-        id: g.id,
-        label: g.name,
-        desc: g.description || 'Team group channel',
-        icon: Users,
-        isCustomGroup: true,
-      })),
-    [state.chatGroups]
-  );
-
-  const allChannels = useMemo(
-    () => [...coreChannels, ...customGroups, ...eventChannels],
-    [coreChannels, customGroups, eventChannels]
-  );
-
-  const channelMessages = useMemo(
-    () => state.messages.filter((m) => m.channel === channel),
-    [state.messages, channel]
-  );
-
-  const pinnedMessages = channelMessages.filter((m) => m.pinned);
-  const latestPinned = pinnedMessages[pinnedMessages.length - 1];
-  const activeChannel = allChannels.find((c) => c.id === channel) || coreChannels[1];
-
+  useEffect(() => { setChannel(initialChannel || 'general'); }, [initialChannel]);
   useEffect(() => {
-    feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [channelMessages.length, channel]);
+    if (channelsOpen) searchRef.current?.focus();
+  }, [channelsOpen]);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (confirmation && !dialog?.open) dialog?.showModal();
+    if (!confirmation && dialog?.open) dialog.close();
+  }, [confirmation]);
 
-  const handleSend = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!draft.trim()) return;
-    sendMessage(channel, draft, isManager && pinOnSend);
-    setDraft('');
+  const groups = (state.chatGroups || []).map((group) => ({
+    id: group.id, name: group.name, description: group.description || 'Team group channel', icon: 'chat' as const,
+  }));
+  const events = useMemo(() => state.events
+    .filter((event) => isManager || (currentUser && event.status !== 'draft' && event.assignedVolunteerIds.includes(currentUser.id)))
+    .map((event) => ({ id: event.id, name: event.name, description: `${event.venue} · ${event.city}`, icon: 'events' as const })),
+  [state.events, isManager, currentUser]);
+  const sections = [
+    { label: 'Workspace', channels: WORKSPACE_CHANNELS },
+    { label: 'Groups', channels: groups },
+    { label: 'Events', channels: events },
+  ];
+  const allChannels = sections.flatMap((section) => section.channels);
+  const active = allChannels.find((item) => item.id === channel) || WORKSPACE_CHANNELS[0];
+  const messages = useMemo(() => state.messages.filter((message) => message.channel === channel), [state.messages, channel]);
+  const pinnedMessages = messages.filter((message) => message.pinned);
+  const pinned = pinnedMessages[pinnedMessages.length - 1];
+
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    if (feed && lastChannel.current !== channel) {
+      feed.scrollTop = messages.length <= 2 ? 0 : feed.scrollHeight;
+      atBottom.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+    } else if (feed && atBottom.current) feed.scrollTop = feed.scrollHeight;
+    lastChannel.current = channel;
+  }, [channel, messages.length]);
+
+  function closeChannels() {
+    setChannelsOpen(false);
+    setQuery('');
+    setAddingGroup(false);
+    if (channelsOpen) requestAnimationFrame(() => pickerRef.current?.focus());
+  }
+
+  function selectChannel(id: string) {
+    if (id === channel) { closeChannels(); return; }
     setPinOnSend(false);
-  };
+    setChannel(id);
+    closeChannels();
+    onSelectChannel?.(id);
+  }
 
-  const handleCreateGroup = (e: React.FormEvent) => {
-    e.preventDefault();
+  function send(event: React.FormEvent) {
+    event.preventDefault();
+    if (!draft.trim()) return;
+    atBottom.current = true;
+    sendMessage(channel, draft, isManager && pinOnSend);
+    setDrafts((previous) => ({ ...previous, [channel]: '' }));
+    setPinOnSend(false);
+  }
+
+  function createGroup(event: React.FormEvent) {
+    event.preventDefault();
     if (!isAdmin || !groupName.trim()) return;
-    const created = addChatGroup(groupName, groupDesc);
+    const group = addChatGroup(groupName, groupDescription);
     setGroupName('');
-    setGroupDesc('');
-    setShowAddGroup(false);
-    selectChannel(created.id);
-  };
+    setGroupDescription('');
+    setAddingGroup(false);
+    selectChannel(group.id);
+  }
 
-  const renderChannelButton = (
-    c: (typeof allChannels)[number] & { isCustomGroup?: boolean }
-  ) => {
-    const Icon = c.icon;
-    const active = channel === c.id;
-    return (
-      <div
-        key={c.id}
-        className={`group flex shrink-0 items-center justify-between gap-1 rounded-xl transition-colors md:w-full ${
-          active
-            ? 'bg-canvas-card text-ink shadow-card border border-border-subtle'
-            : 'text-ink-muted hover:bg-canvas-card/60 hover:text-ink border border-transparent'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => selectChannel(c.id)}
-          className="flex flex-1 items-center gap-2 min-w-0 px-3 py-2 text-left text-xs font-medium"
-        >
-          <Icon
-            className={`h-3.5 w-3.5 shrink-0 ${
-              active ? 'text-brand-orange-ink' : 'text-ink-subtle group-hover:text-ink-secondary'
-            }`}
-          />
-          <span className={`truncate ${active ? 'font-semibold text-ink' : ''}`}>
-            {c.label}
-          </span>
-        </button>
-        {isAdmin && c.isCustomGroup && (
-          <button
-            type="button"
-            onClick={() => {
-              if (channel === c.id) selectChannel('general');
-              removeChatGroup(c.id);
-            }}
-            className="mr-1.5 rounded-lg p-1 text-ink-subtle opacity-70 hover:bg-red-50 hover:text-red-700 hover:opacity-100"
-            title={`Remove ${c.label}`}
-            aria-label={`Remove ${c.label}`}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
-    );
-  };
+  function confirmRemoval() {
+    if (!confirmation || !isAdmin) return;
+    if (confirmation.kind === 'message') deleteMessage(confirmation.id);
+    else {
+      if (channel === confirmation.id) selectChannel('general');
+      removeChatGroup(confirmation.id);
+    }
+    setConfirmation(null);
+  }
+
+  function jumpToPin() {
+    if (!pinned) return;
+    const feed = feedRef.current;
+    const target = document.getElementById(`chat-message-${pinned.id}`);
+    if (feed && target) {
+      feed.scrollTop += target.getBoundingClientRect().top - feed.getBoundingClientRect().top - 12;
+      target.focus({ preventScroll: true });
+    }
+  }
 
   return (
-    <div className="space-y-3 sm:space-y-5">
-      <header className="hidden border-b border-border-subtle pb-5 sm:block">
-        <p className="label-kicker">Communication Hub</p>
-        <h1 className="mt-1.5 font-display text-3xl font-semibold tracking-tight text-ink">
-          Central Chat
-        </h1>
-        <p className="mt-1 text-sm text-ink-muted">
-          Unified workspace for Admin, Team Lead, Co-Lead, and Volunteers to coordinate events and
-          on-ground operations.
-        </p>
+    <div className="chat-page">
+      <header className="chat-page-heading">
+        <p className="label-kicker text-brand-teal">Team workspace <span aria-hidden="true">/</span> Communication</p>
+        <h1>Central Chat</h1>
+        <p>Keep your team coordinated across events and groups.</p>
       </header>
 
-      <div className="card-surface flex h-[calc(100dvh-160px)] min-h-[460px] flex-col overflow-hidden md:grid md:h-[calc(100dvh-220px)] md:min-h-[540px] md:max-h-[720px] md:grid-cols-12">
-        {/* Desktop Channels Sidebar */}
-        <aside className="hidden flex-col gap-4 overflow-y-auto border-r border-border-subtle bg-canvas-subtle/60 p-3.5 md:col-span-4 md:flex lg:col-span-3">
-          <div>
-            <p className="label-kicker px-2.5 pb-2">Core Channels</p>
-            <div className="space-y-1">{coreChannels.map(renderChannelButton)}</div>
+      <div className="chat-workspace" data-channels-open={channelsOpen}>
+        <aside id="chat-channel-directory" className="chat-sidebar" aria-label="Chat channels" onKeyDown={(event) => {
+          if (event.key === 'Escape' && channelsOpen) closeChannels();
+        }}>
+          <div className="chat-sidebar-heading">
+            <button type="button" className="chat-back" onClick={closeChannels} aria-label="Back to conversation"><ArrowLeft size={18} /></button>
+            <h2>Channels</h2>
+            <span className="chat-channel-count">{allChannels.length}<span className="sr-only"> channels</span></span>
           </div>
-
-          <div className="border-t border-border-subtle pt-3">
-            <div className="flex items-center justify-between px-2.5 pb-2">
-              <p className="label-kicker">Groups</p>
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setShowAddGroup((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-canvas-card px-2 py-0.5 text-[10px] font-semibold text-brand-orange-ink hover:border-brand-orange"
-                >
-                  {showAddGroup ? <X className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
-                  {showAddGroup ? 'Cancel' : 'Add'}
-                </button>
-              )}
-            </div>
-
-            {isAdmin && showAddGroup && (
-              <form
-                onSubmit={handleCreateGroup}
-                className="mb-2.5 space-y-2 rounded-xl border border-border-subtle bg-canvas-card p-2.5 shadow-card"
-              >
-                <input
-                  type="text"
-                  value={groupName}
-                  onChange={(e) => setGroupName(e.target.value)}
-                  placeholder="Group name (e.g. Logistics)"
-                  className="input-field py-1.5 text-xs"
-                  autoFocus
-                  required
-                />
-                <input
-                  type="text"
-                  value={groupDesc}
-                  onChange={(e) => setGroupDesc(e.target.value)}
-                  placeholder="Description (optional)"
-                  className="input-field py-1.5 text-xs"
-                />
-                <button type="submit" className="btn-primary w-full py-1.5 text-xs">
-                  Create Group
-                </button>
-              </form>
-            )}
-
-            <div className="space-y-1">
-              {customGroups.map(renderChannelButton)}
-              {customGroups.length === 0 && !showAddGroup && (
-                <p className="px-2.5 text-[11px] text-ink-subtle">
-                  {isAdmin ? 'Click + Add to create a group.' : 'No custom groups yet.'}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {eventChannels.length > 0 && (
-            <div className="border-t border-border-subtle pt-3">
-              <p className="label-kicker px-2.5 pb-2">Event Channels</p>
-              <div className="space-y-1">{eventChannels.map(renderChannelButton)}</div>
-            </div>
-          )}
+          <label className="chat-search">
+            <Search size={17} aria-hidden="true" />
+            <input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search channels" aria-label="Search channels" />
+          </label>
+          <nav className="chat-channel-list" aria-label="Channels">
+            {sections.map(({ label, channels }) => {
+              const filtered = channels.filter((item) => `${item.name} ${item.description}`.toLowerCase().includes(query.trim().toLowerCase()));
+              if (query && !filtered.length) return null;
+              return <section className="chat-channel-section" key={label}>
+                <div className="chat-section-heading">
+                  <h3>{label}</h3>
+                  {label === 'Groups' && isAdmin && !query && <button type="button" className="chat-small-action" onClick={() => setAddingGroup((value) => !value)} aria-label={addingGroup ? 'Cancel new group' : 'Create group'}>{addingGroup ? <Check size={16} /> : <Plus size={16} />}</button>}
+                </div>
+                {label === 'Groups' && addingGroup && isAdmin && !query && <form className="chat-group-form" onSubmit={createGroup}>
+                  <label>Group name<input className="input-field" required value={groupName} onChange={(event) => setGroupName(event.target.value)} /></label>
+                  <label>Description<input className="input-field" value={groupDescription} onChange={(event) => setGroupDescription(event.target.value)} /></label>
+                  <button className="btn-primary" type="submit">Create group</button>
+                </form>}
+                {filtered.map((item) => <div key={item.id} className={`chat-channel-row ${channel === item.id ? 'is-active' : ''}`}>
+                  <button type="button" className="chat-channel-button" onClick={() => selectChannel(item.id)} aria-current={channel === item.id ? 'page' : undefined}>
+                    <ArenaIcon name={item.icon} className="chat-channel-icon" />
+                    <span>{item.name}</span>
+                  </button>
+                  {label === 'Groups' && isAdmin && <button type="button" className="chat-small-action" aria-label={`Remove ${item.name}`} onClick={() => setConfirmation({ kind: 'group', id: item.id, name: item.name })}><Trash2 size={15} /></button>}
+                </div>)}
+                {label === 'Groups' && !filtered.length && !addingGroup && <p className="chat-no-groups">No groups yet</p>}
+              </section>;
+            })}
+            {query && !allChannels.some((item) => `${item.name} ${item.description}`.toLowerCase().includes(query.trim().toLowerCase())) && <p className="chat-no-groups">No matching channels.</p>}
+          </nav>
         </aside>
 
-        {/* Right Conversation Pane */}
-        <div className="relative flex min-h-0 flex-1 flex-col bg-canvas-card md:col-span-8 lg:col-span-9">
-          {/* Channel Header */}
-          <div className="flex items-center justify-between gap-3 border-b border-border-subtle bg-canvas-card px-4 py-3 sm:px-5 sm:py-3.5">
-            <button
-              type="button"
-              onClick={() => setMobileChannelsOpen((v) => !v)}
-              className="flex min-w-0 flex-1 items-center gap-2.5 text-left md:pointer-events-none"
-              aria-expanded={mobileChannelsOpen}
-            >
-              <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-orange/10 text-brand-orange-ink">
-                {channel === 'announcements' ? (
-                  <Megaphone className="h-4 w-4" />
-                ) : (
-                  <Hash className="h-4 w-4" />
-                )}
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <h2 className="truncate font-display text-base font-semibold text-ink">
-                    {activeChannel.label}
-                  </h2>
-                  <ChevronDown
-                    className={`h-4 w-4 shrink-0 text-ink-subtle transition-transform md:hidden ${
-                      mobileChannelsOpen ? 'rotate-180 text-brand-orange-ink' : ''
-                    }`}
-                  />
-                </div>
-                <p className="truncate text-[11px] text-ink-subtle">{activeChannel.desc}</p>
-              </div>
-            </button>
-
-            <span className="shrink-0 rounded-full border border-border-subtle bg-canvas-subtle px-2.5 py-1 text-[11px] font-medium text-ink-muted">
-              {channelMessages.length} msg{channelMessages.length === 1 ? '' : 's'}
-            </span>
-          </div>
-
-          {/* Mobile Expandable Channel Switcher */}
-          {mobileChannelsOpen && (
-            <div className="max-h-[65%] overflow-y-auto border-b border-border-subtle bg-canvas-subtle/95 p-3.5 space-y-3 md:hidden">
-              <div>
-                <p className="label-kicker px-2 pb-1.5">Core Channels</p>
-                <div className="space-y-1">{coreChannels.map(renderChannelButton)}</div>
-              </div>
-
-              <div className="border-t border-border-subtle pt-2.5">
-                <div className="flex items-center justify-between px-2 pb-1.5">
-                  <p className="label-kicker">Groups</p>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAddGroup((v) => !v)}
-                      className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-canvas-card px-2 py-0.5 text-[10px] font-semibold text-brand-orange-ink"
-                    >
-                      {showAddGroup ? <X className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
-                      {showAddGroup ? 'Cancel' : 'Add'}
-                    </button>
-                  )}
-                </div>
-                {isAdmin && showAddGroup && (
-                  <form
-                    onSubmit={handleCreateGroup}
-                    className="mb-2 space-y-2 rounded-xl border border-border-subtle bg-canvas-card p-2.5"
-                  >
-                    <input
-                      type="text"
-                      value={groupName}
-                      onChange={(e) => setGroupName(e.target.value)}
-                      placeholder="Group name (e.g. Logistics)"
-                      className="input-field py-1.5 text-xs"
-                      required
-                    />
-                    <input
-                      type="text"
-                      value={groupDesc}
-                      onChange={(e) => setGroupDesc(e.target.value)}
-                      placeholder="Description (optional)"
-                      className="input-field py-1.5 text-xs"
-                    />
-                    <button type="submit" className="btn-primary w-full py-1.5 text-xs">
-                      Create Group
-                    </button>
-                  </form>
-                )}
-                <div className="space-y-1">
-                  {customGroups.map(renderChannelButton)}
-                  {customGroups.length === 0 && !showAddGroup && (
-                    <p className="px-2 text-[11px] text-ink-subtle">No custom groups yet.</p>
-                  )}
-                </div>
-              </div>
-
-              {eventChannels.length > 0 && (
-                <div className="border-t border-border-subtle pt-2.5">
-                  <p className="label-kicker px-2 pb-1.5">Event Channels</p>
-                  <div className="space-y-1">{eventChannels.map(renderChannelButton)}</div>
-                </div>
-              )}
+        <section className="chat-conversation" aria-label={`${active.name} conversation`}>
+          <nav className="chat-quick-channels" aria-label="Quick channels">
+            <div className="chat-quick-list">
+              {(WORKSPACE_CHANNELS.some((item) => item.id === active.id) ? WORKSPACE_CHANNELS : [WORKSPACE_CHANNELS[0], active]).map((item) => <button
+                type="button" key={item.id} className={`chat-quick-tab ${channel === item.id ? 'is-active' : ''}`}
+                aria-current={channel === item.id ? 'page' : undefined} onClick={() => selectChannel(item.id)}>
+                <ArenaIcon name={item.icon} className="chat-quick-icon" /><span>{item.name}</span>
+              </button>)}
             </div>
-          )}
-
-          {/* Pinned Update Strip */}
-          {latestPinned && (
-            <div className="flex items-start gap-2 border-b border-brand-amber/30 bg-brand-amber-light/35 px-4 py-2 text-xs sm:px-5">
-              <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-orange-ink" />
-              <div className="min-w-0 flex-1">
-                <span className="font-semibold text-brand-orange-ink">Pinned: </span>
-                <span className="text-ink-secondary">{latestPinned.text}</span>
+            <button ref={pickerRef} type="button" className="chat-channel-picker" aria-label="Choose channel" aria-controls="chat-channel-directory" aria-expanded={channelsOpen} onClick={() => setChannelsOpen(true)}>Channels <ChevronDown size={16} /></button>
+          </nav>
+          <header className="chat-conversation-heading">
+            <ArenaIcon name={active.icon} className="chat-heading-icon" />
+            <div className="chat-heading-text">
+              <div className="chat-heading-line">
+                <h2>{active.name}</h2>
               </div>
+              <p>{active.description}</p>
             </div>
-          )}
+          </header>
 
-          {/* Editorial Message Feed */}
-          <div className="flex-1 space-y-3 overflow-y-auto px-3.5 py-4 sm:px-5">
-            {channelMessages.map((m) => {
-              const mine = m.senderId === currentUser?.id;
-              return (
-                <article
-                  key={m.id}
-                  className={`group flex items-start gap-2.5 sm:gap-3 ${
-                    mine ? 'flex-row-reverse' : ''
-                  }`}
-                >
-                  <div
-                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-bold shadow-xs ${AVATAR_STYLES[m.senderRole]}`}
-                    aria-hidden="true"
-                  >
-                    {getInitials(m.senderName)}
-                  </div>
+          {pinned && <button type="button" className="chat-pinned" onClick={jumpToPin}>
+            <Pin size={16} aria-hidden="true" />
+            <span><strong>Pinned message</strong><span className="chat-pinned-text">{pinned.text}</span></span>
+          </button>}
 
-                  <div
-                    className={`min-w-0 max-w-[85%] rounded-2xl border px-3.5 py-2.5 sm:max-w-[78%] ${
-                      mine
-                        ? 'rounded-tr-sm border-brand-amber/35 bg-brand-amber-light/35'
-                        : 'rounded-tl-sm border-border-subtle bg-canvas-subtle/60'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                      <span className="text-xs font-semibold text-ink">
-                        {m.senderName}
-                        {mine && (
-                          <span className="ml-1 text-[10px] font-normal text-ink-subtle">
-                            (you)
-                          </span>
-                        )}
-                      </span>
-                      <RoleBadge role={m.senderRole} compact />
-                      <span className="text-[10px] text-ink-subtle sm:text-[11px]">
-                        {formatTimestamp(m.createdAt)}
-                      </span>
-
-                      {(isManager || isAdmin) && (
-                        <div className="ml-auto flex items-center gap-0.5">
-                          {isManager && (
-                            <button
-                              type="button"
-                              onClick={() => togglePinMessage(m.id)}
-                              className={`rounded-md p-1 transition-opacity ${
-                                m.pinned
-                                  ? 'text-brand-orange-ink opacity-100'
-                                  : 'text-ink-subtle opacity-75 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-canvas-card'
-                              }`}
-                              title={m.pinned ? 'Unpin message' : 'Pin message'}
-                              aria-label={m.pinned ? 'Unpin message' : 'Pin message'}
-                            >
-                              <Pin className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                          {isAdmin && (
-                            <button
-                              type="button"
-                              onClick={() => deleteMessage(m.id)}
-                              className="rounded-md p-1 text-ink-subtle opacity-75 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 hover:bg-red-50 hover:text-red-700"
-                              title="Delete message"
-                              aria-label={`Delete message from ${m.senderName}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      )}
+          <div ref={feedRef} className="chat-feed" role="log" aria-label="Messages" aria-live="polite" onScroll={(event) => {
+            const feed = event.currentTarget;
+            atBottom.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+          }}>
+            {messages.map((message, index) => {
+              const day = dayLabel(message.createdAt);
+              const newDay = index === 0 || day !== dayLabel(messages[index - 1].createdAt);
+              const mine = message.senderId === currentUser?.id;
+              return <React.Fragment key={message.id}>
+                {newDay && day && <div className="chat-date-divider"><span>{day}</span></div>}
+                <article id={`chat-message-${message.id}`} tabIndex={-1} className={`chat-message ${mine ? 'is-mine' : ''}`}>
+                  <span className={`chat-avatar ${AVATAR_STYLES[message.senderRole]}`} aria-hidden="true">{initials(message.senderName)}</span>
+                  <div className="chat-message-content">
+                    <div className="chat-message-meta">
+                      <span className="chat-sender">{message.senderName}</span>
+                      {mine && <span className="chat-you">You</span>}
+                      <span className="chat-role">{ROLE_LABELS[message.senderRole]}</span>
+                      <time dateTime={message.createdAt}>{messageTime(message.createdAt)}</time>
+                      {message.pinned && <span className="chat-message-pin" title="Pinned"><Pin size={13} aria-label="Pinned" /></span>}
                     </div>
-                    <p className="mt-1 text-sm leading-relaxed text-ink-secondary whitespace-pre-wrap break-words">
-                      {m.text}
-                    </p>
+                    <p>{message.text}</p>
                   </div>
+                  {(isManager || isAdmin) && <details className="chat-message-menu">
+                    <summary aria-label={`Actions for ${message.senderName}'s message`}><MoreHorizontal size={18} /></summary>
+                    <div className="chat-menu-options">
+                      {isManager && <button type="button" onClick={(event) => { event.currentTarget.closest('details')?.removeAttribute('open'); togglePinMessage(message.id); }}><Pin size={15} />{message.pinned ? 'Unpin message' : 'Pin message'}</button>}
+                      {isAdmin && <button type="button" className="chat-delete" onClick={(event) => { event.currentTarget.closest('details')?.removeAttribute('open'); setConfirmation({ kind: 'message', id: message.id, name: message.senderName }); }}><Trash2 size={15} />Delete message</button>}
+                    </div>
+                  </details>}
                 </article>
-              );
+              </React.Fragment>;
             })}
-
-            {channelMessages.length === 0 && (
-              <div className="flex h-full flex-col items-center justify-center py-12 text-center">
-                <span className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-canvas-subtle text-ink-subtle">
-                  <MessageSquare className="h-5 w-5" />
-                </span>
-                <p className="mt-3 font-display text-base font-semibold text-ink">
-                  Start the conversation in #{activeChannel.label}
-                </p>
-                <p className="mt-1 max-w-xs text-xs text-ink-subtle">
-                  Share instructions, check-in updates, or announcements with your team below.
-                </p>
-              </div>
-            )}
-            <div ref={feedEndRef} />
+            {!messages.length && <div className="chat-empty">
+              <ArenaIcon name="chat" className="chat-empty-icon" />
+              <h3>Start the conversation</h3>
+              <p>Share an update with the team in {active.name}.</p>
+            </div>}
           </div>
 
-          {/* Composer Dock */}
-          <form
-            onSubmit={handleSend}
-            className="border-t border-border-subtle bg-canvas-subtle/40 p-2.5 sm:p-3.5"
-          >
-            <div className="flex items-center gap-1.5 rounded-full border border-border-strong bg-canvas-card p-1.5 pl-3.5 shadow-card focus-within:border-brand-orange focus-within:ring-2 focus-within:ring-brand-orange/15">
-              <input
-                type="text"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder={`Message #${activeChannel.label}…`}
-                className="min-w-0 flex-1 bg-transparent py-1.5 text-sm text-ink placeholder:text-ink-subtle/75 focus:outline-none"
-              />
-
-              {isManager && (
-                <button
-                  type="button"
-                  onClick={() => setPinOnSend((v) => !v)}
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                    pinOnSend
-                      ? 'bg-brand-amber-light text-brand-orange-ink'
-                      : 'text-ink-subtle hover:bg-canvas-subtle hover:text-ink'
-                  }`}
-                  title="Pin this message when sent"
-                  aria-label="Pin this message when sent"
-                >
-                  <Pin className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Pin</span>
-                </button>
-              )}
-
-              <button
-                type="submit"
-                disabled={!draft.trim()}
-                className="btn-primary h-9 shrink-0 px-3.5 text-xs sm:px-4"
-                aria-label="Send message"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Send</span>
-              </button>
+          <form className="chat-composer" onSubmit={send}>
+            <div className="chat-composer-box">
+              <textarea rows={1} value={draft} onChange={(event) => setDrafts((previous) => ({ ...previous, [channel]: event.target.value }))}
+                aria-label={`Message ${active.name}`} placeholder={`Write a message to ${active.name}…`}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    if (draft.trim()) event.currentTarget.form?.requestSubmit();
+                  }
+                }} />
+              <div className="chat-composer-actions">
+                <span className="chat-compose-hint">Enter to send · Shift + Enter for a new line</span>
+                {isManager && <button type="button" className={`chat-pin-toggle ${pinOnSend ? 'is-active' : ''}`} aria-pressed={pinOnSend} onClick={() => setPinOnSend((value) => !value)}><Pin size={16} /> <span>Pin</span></button>}
+                <button type="submit" className="chat-send" disabled={!draft.trim()}><Send size={16} /> Send</button>
+              </div>
             </div>
           </form>
-        </div>
+        </section>
       </div>
+
+      <dialog ref={dialogRef} className="chat-confirm" onCancel={() => setConfirmation(null)} onClose={() => setConfirmation(null)} aria-labelledby="chat-confirm-title">
+        <div className="card-surface p-5">
+          <h2 id="chat-confirm-title" className="font-display text-xl font-semibold">{confirmation?.kind === 'group' ? 'Remove group?' : 'Delete message?'}</h2>
+          <p className="mt-2 text-sm text-ink-muted">{confirmation?.kind === 'group' ? `This removes ${confirmation.name} and its messages.` : `This removes the message from ${confirmation?.name}.`}</p>
+          <div className="mt-5 flex justify-end gap-2">
+            <button type="button" className="btn-secondary" onClick={() => setConfirmation(null)}>Cancel</button>
+            <button type="button" className="btn-danger" onClick={confirmRemoval}>Remove</button>
+          </div>
+        </div>
+      </dialog>
     </div>
   );
 };

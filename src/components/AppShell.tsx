@@ -1,25 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  CalendarDays,
-  CheckSquare,
-  ClipboardList,
-  KeyRound,
-  LayoutDashboard,
   LogOut,
-  Mail,
   Menu,
-  MessageSquare,
   MoreHorizontal,
-  QrCode,
   RotateCcw,
-  Shield,
-  Users,
   X,
 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
 import type { NavSection, Role } from '../types';
 import { ROLE_LABELS } from '../data/seed';
 import { RoleBadge } from './ui/RoleBadge';
+import { ArenaIcon, type ArenaIconName } from './ui/ArenaIcon';
+
 
 interface AppShellProps {
   activeSection: NavSection;
@@ -30,7 +22,7 @@ interface AppShellProps {
 interface NavItem {
   id: NavSection;
   label: string;
-  icon: React.FC<{ className?: string }>;
+  icon: ArenaIconName;
   roles: Role[];
   badge?: string;
 }
@@ -39,62 +31,62 @@ const NAV_ITEMS: NavItem[] = [
   {
     id: 'overview',
     label: 'Overview',
-    icon: LayoutDashboard,
+    icon: 'overview',
     roles: ['admin', 'team_lead', 'co_lead', 'volunteer', 'partner'],
   },
   {
     id: 'events',
     label: 'Events',
-    icon: CalendarDays,
+    icon: 'events',
     roles: ['admin', 'team_lead', 'co_lead', 'volunteer', 'partner'],
   },
   {
     id: 'attendees',
     label: 'Attendees',
-    icon: Users,
+    icon: 'registrations',
     roles: ['admin', 'team_lead', 'co_lead'],
   },
   {
     id: 'scanner',
     label: 'QR Scanner',
-    icon: QrCode,
+    icon: 'scanner',
     roles: ['admin', 'team_lead', 'co_lead', 'volunteer'],
   },
   {
     id: 'chat',
     label: 'Central Chat',
-    icon: MessageSquare,
+    icon: 'chat',
     roles: ['admin', 'team_lead', 'co_lead', 'volunteer'],
   },
   {
     id: 'tasks',
     label: 'Assigned Tasks',
-    icon: CheckSquare,
+    icon: 'tasks',
     roles: ['admin', 'team_lead', 'co_lead', 'volunteer'],
   },
   {
     id: 'email_automation',
     label: 'Email Automation',
-    icon: Mail,
+    icon: 'mail',
     roles: ['co_lead'],
     badge: 'Co-Lead',
   },
   {
     id: 'email_credentials',
     label: 'Email Credentials',
-    icon: KeyRound,
+    icon: 'key',
     roles: ['co_lead'],
   },
   {
     id: 'users',
     label: 'Users & Access',
-    icon: Shield,
+    icon: 'access',
     roles: ['admin'],
   },
   {
     id: 'audit',
     label: 'Audit Log',
-    icon: ClipboardList,
+    icon: 'audit',
     roles: ['admin'],
   },
 ];
@@ -106,6 +98,15 @@ export const AppShell: React.FC<AppShellProps> = ({
 }) => {
   const { currentUser, logout, resetDemoData, state, loginByRole } = useArena();
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const desktop = window.matchMedia('(min-width: 768px)');
+    const closeOnResize = () => { if (desktop.matches) setMobileOpen(false); };
+    closeOnResize();
+    desktop.addEventListener('change', closeOnResize);
+    return () => desktop.removeEventListener('change', closeOnResize);
+  }, [mobileOpen]);
 
   if (!currentUser) return null;
 
@@ -147,7 +148,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             />
             <div className="flex items-center gap-1.5">
               <span className="font-display text-sm font-bold tracking-tight text-ink">
-                b2b arena
+                B2B ARENA
               </span>
               <span className="text-[10px] font-medium uppercase tracking-wider text-ink-subtle">
                 · Events
@@ -157,7 +158,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           <button
             type="button"
             onClick={() => setMobileOpen(false)}
-            className="rounded-lg p-1.5 text-ink-muted hover:bg-canvas-subtle lg:hidden"
+            className="rounded-lg p-1.5 text-ink-muted hover:bg-canvas-subtle md:hidden"
             aria-label="Close navigation"
           >
             <X className="h-5 w-5" />
@@ -168,7 +169,6 @@ export const AppShell: React.FC<AppShellProps> = ({
         <nav className="mt-4 space-y-1 px-3" aria-label="Primary">
           <p className="label-kicker px-3 pb-1.5">Workspace</p>
           {visibleItems.map((item) => {
-            const Icon = item.icon;
             const active = activeSection === item.id;
             return (
               <button
@@ -177,15 +177,13 @@ export const AppShell: React.FC<AppShellProps> = ({
                 onClick={() => handleNav(item.id)}
                 className={`flex w-full min-h-[42px] items-center justify-between rounded-xl px-3 py-2 text-sm font-medium transition-colors ${
                   active
-                    ? 'bg-canvas-dark text-white'
+                    ? 'bg-brand-teal-soft text-brand-teal'
                     : 'text-ink-muted hover:bg-canvas-subtle hover:text-ink'
                 }`}
                 aria-current={active ? 'page' : undefined}
               >
                 <span className="flex items-center gap-2.5">
-                  <Icon
-                    className={`h-4 w-4 ${active ? 'text-brand-amber-light' : 'text-ink-subtle'}`}
-                  />
+                  <ArenaIcon name={item.icon} className="h-7 w-7" lazy />
                   {item.label}
                 </span>
                 {item.badge && (
@@ -205,13 +203,14 @@ export const AppShell: React.FC<AppShellProps> = ({
         </nav>
 
         {/* Quick role switcher for fast testing */}
-        <div className="mt-6 border-t border-border-subtle px-4 pt-4">
-          <p className="label-kicker mb-2">Quick Switch Role</p>
-          <div className="grid grid-cols-2 gap-1.5">
+        <details className="demo-controls mt-5 border-t border-border-subtle px-4 pt-3">
+          <summary>Demo role controls</summary>
+          <div className="mt-2 grid grid-cols-2 gap-1.5">
             {(['admin', 'team_lead', 'co_lead', 'volunteer', 'partner'] as Role[]).map((r) => (
               <button
                 key={r}
                 type="button"
+                disabled={!state.users.some((u) => u.role === r && u.active)}
                 onClick={() => {
                   loginByRole(r);
                   if (r !== 'admin' && (activeSection === 'users' || activeSection === 'audit')) {
@@ -249,7 +248,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
             ))}
           </div>
-        </div>
+        </details>
       </div>
 
       {/* User profile footer */}
@@ -290,29 +289,33 @@ export const AppShell: React.FC<AppShellProps> = ({
   );
 
   return (
-    <div className="min-h-screen bg-canvas-base text-ink flex">
+    <div className="workspace-shell min-h-screen text-ink flex">
       {/* Desktop sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-r lg:border-border-subtle lg:bg-canvas-card lg:sticky lg:top-0 lg:h-screen">
+      <aside className="workspace-sidebar hidden md:flex md:w-56 xl:w-64 md:shrink-0 md:flex-col md:border-r md:border-border-subtle md:sticky md:top-0 md:h-screen overflow-y-auto">
         {sidebarContent}
       </aside>
 
       {/* Mobile drawer */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div
+        <dialog aria-label="Workspace navigation" ref={node=>{if(node && !node.open) node.showModal();}}
+          onCancel={()=>setMobileOpen(false)} className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none bg-transparent">
+          <button
+            type="button"
+            aria-label="Close navigation"
+            tabIndex={-1}
             className="fixed inset-0 bg-ink/40 backdrop-blur-[1px]"
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-canvas-card shadow-elevated">
+          <aside className="relative z-10 flex w-72 max-w-[85vw] overflow-y-auto overscroll-contain flex-col bg-canvas-card shadow-elevated">
             {sidebarContent}
           </aside>
-        </div>
+        </dialog>
       )}
 
       {/* Main area */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Mobile top bar */}
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border-subtle bg-canvas-card/95 px-4 py-3 backdrop-blur-sm lg:hidden">
+        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border-subtle bg-canvas-card/95 px-4 py-3 backdrop-blur-sm md:hidden">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -330,25 +333,24 @@ export const AppShell: React.FC<AppShellProps> = ({
                 height={20}
                 className="h-5 w-auto"
               />
-              <span className="font-display text-sm font-bold text-ink">b2b arena</span>
+              <span className="font-display text-sm font-bold tracking-wide text-ink">B2B ARENA</span>
             </div>
           </div>
           <RoleBadge role={currentUser.role} compact />
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-3.5 pt-4 pb-24 sm:px-6 sm:pt-6 lg:px-10 lg:py-8">
+        <main className="mx-auto w-full max-w-6xl flex-1 px-3.5 pt-4 pb-24 sm:px-6 sm:pt-6 md:px-6 md:py-7 xl:px-10">
           {children}
         </main>
 
         {/* Mobile Bottom Navigation Bar */}
         <nav
           aria-label="Mobile bottom navigation"
-          className="fixed inset-x-0 bottom-0 z-30 border-t border-border-subtle bg-canvas-card/95 backdrop-blur-md lg:hidden"
+          className="fixed inset-x-0 bottom-0 z-30 border-t border-border-subtle bg-canvas-card/95 backdrop-blur-md md:hidden"
           style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
         >
           <div className="mx-auto flex max-w-lg items-center justify-around px-1 py-1.5">
             {mobileBottomItems.map((item) => {
-              const Icon = item.icon;
               const active = activeSection === item.id;
               const shortLabel =
                 item.id === 'scanner'
@@ -363,14 +365,12 @@ export const AppShell: React.FC<AppShellProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => handleNav(item.id)}
-                  className={`flex min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 transition-colors ${
-                    active ? 'text-brand-orange-ink' : 'text-ink-subtle hover:text-ink'
+                  className={`flex min-h-12 min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 transition-colors ${
+                    active ? 'bg-brand-teal-soft text-brand-teal' : 'text-ink-subtle hover:text-ink'
                   }`}
                   aria-current={active ? 'page' : undefined}
                 >
-                  <Icon
-                    className={`h-5 w-5 ${active ? 'text-brand-orange-ink' : 'text-ink-subtle'}`}
-                  />
+                  <ArenaIcon name={item.icon} className="h-6 w-6" lazy />
                   <span
                     className={`text-[10px] leading-tight ${
                       active ? 'font-bold' : 'font-medium'
@@ -386,7 +386,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               <button
                 type="button"
                 onClick={() => setMobileOpen(true)}
-                className={`flex min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 transition-colors ${
+                className={`flex min-h-12 min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 py-1.5 transition-colors ${
                   mobileOpen ||
                   ['attendees', 'chat', 'email_automation', 'email_credentials', 'users', 'audit'].includes(
                     activeSection

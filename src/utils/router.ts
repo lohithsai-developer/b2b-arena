@@ -40,7 +40,12 @@ export function parseRoutePath(pathname: string, search = ''): ParsedRoute {
   }
 
   const root = segments[0].toLowerCase();
-  const rawParam = segments[1] ? decodeURIComponent(segments[1]) : undefined;
+  let rawParam: string | undefined;
+  try {
+    rawParam = segments[1] ? decodeURIComponent(segments[1]) : undefined;
+  } catch {
+    return { section: 'overview' };
+  }
 
   switch (root) {
     case 'overview':

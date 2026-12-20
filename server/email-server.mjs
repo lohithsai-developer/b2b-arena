@@ -1,10 +1,23 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { URL } from 'node:url';
+import { URL, pathToFileURL } from 'node:url';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 const PORT = 5174;
-const TOKEN_FILE = path.resolve(process.cwd(), 'server', '.oauth-tokens.json');
+const TOKEN_FILE = process.env.EMAIL_TOKEN_FILE || path.resolve(process.cwd(), 'server', '.oauth-tokens.json');
+const RELAY_KEY = process.env.EMAIL_RELAY_KEY || '';
+const publicUrl = new URL(process.env.EMAIL_PUBLIC_ORIGIN || 'http://localhost:5173');
+if (publicUrl.username || publicUrl.password || publicUrl.pathname !== '/' || publicUrl.search || publicUrl.hash ||
+    (publicUrl.protocol !== 'https:' && !(publicUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(publicUrl.hostname)))) {
+  throw Error('EMAIL_PUBLIC_ORIGIN must be an HTTPS origin or a loopback HTTP origin.');
+}
+const redirectUri = new URL('/api/oauth/google/callback', publicUrl).href;
+const pendingStates = new Map();
+const digest = (value) => createHash('sha256').update(value).digest();
+const authorized = (req) => RELAY_KEY.length >= 32 &&
+  timingSafeEqual(digest(req.headers.authorization || ''), digest('Bearer ' + RELAY_KEY));
+const validEmail = (value) => typeof value === 'string' && /^[^\s@<>,;:"\\]+@[a-z\d.-]+\.[a-z]{2,}$/i.test(value);
 
 function loadTokens() {
   try {
@@ -28,7 +41,9 @@ function loadTokens() {
 
 function saveTokens(data) {
   fs.mkdirSync(path.dirname(TOKEN_FILE), { recursive: true });
-  fs.writeFileSync(TOKEN_FILE, JSON.stringify(data, null, 2), 'utf8');
+  const temporary = TOKEN_FILE + '.tmp';
+  fs.writeFileSync(temporary, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(temporary, TOKEN_FILE);
 }
 
 function readJsonBody(req) {
@@ -52,7 +67,7 @@ function readJsonBody(req) {
 }
 
 function sendJson(res, status, payload) {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(payload));
 }
 
@@ -146,11 +161,8 @@ async function ensureValidAccessToken() {
   return store.accessToken;
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost:5174'}`);
-  const originHost = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:5173';
-  const proto = req.headers['x-forwarded-proto'] || 'http';
-  const redirectUri = `${proto}://${originHost}/api/oauth/google/callback`;
+export const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || '/', 'http://localhost');
 
   try {
     if (req.method === 'GET' && url.pathname === '/api/health') {
@@ -162,13 +174,23 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         hasCredentials: Boolean(store.clientId && store.clientSecret),
         authorized: Boolean(store.accessToken || store.refreshToken),
-        connectedEmail: store.connectedEmail || store.senderEmail || '',
+        connectedEmail: authorized(req) ? store.connectedEmail || store.senderEmail || '' : '',
         redirectUri,
       });
     }
 
+    if (!(req.method === 'GET' && url.pathname === '/api/oauth/google/callback') && !authorized(req)) {
+      return sendJson(res, 401, { error: 'Email relay access key required.' });
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/oauth/config') {
       const body = await readJsonBody(req);
+      if (!body || typeof body.clientId !== 'string' || !body.clientId.trim() ||
+          typeof body.clientSecret !== 'string' || !body.clientSecret.trim() ||
+          (body.senderName != null && typeof body.senderName !== 'string') ||
+          (body.senderEmail && !validEmail(body.senderEmail))) {
+        return sendJson(res, 400, { error: 'Enter a client ID, client secret and valid sender email.' });
+      }
       const prev = loadTokens();
       const credsChanged =
         prev.clientId !== (body.clientId || '').trim() ||
@@ -182,6 +204,7 @@ const server = http.createServer(async (req, res) => {
         senderName: (body.senderName || 'BacktoBase Events').trim(),
         ...(credsChanged ? { accessToken: '', refreshToken: '', expiresAt: 0, connectedEmail: '' } : {}),
       };
+      if (credsChanged) pendingStates.clear();
       saveTokens(next);
       return sendJson(res, 200, {
         ok: true,
@@ -190,14 +213,18 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    if (req.method === 'GET' && url.pathname === '/api/oauth/google/start') {
+    if (req.method === 'POST' && url.pathname === '/api/oauth/google/start') {
       const store = loadTokens();
       if (!store.clientId || !store.clientSecret) {
-        res.writeHead(400, { 'Content-Type': 'text/plain' });
-        return res.end('Save Client ID and Client Secret first.');
+        return sendJson(res, 400, { error: 'Save Client ID and Client Secret first.' });
       }
 
+      for (const [state, expires] of pendingStates) if (expires <= Date.now()) pendingStates.delete(state);
+      if (pendingStates.size >= 100) return sendJson(res, 429, { error: 'Too many authorization attempts.' });
+      const state = randomBytes(32).toString('base64url');
+      pendingStates.set(state, Date.now() + 600_000);
       const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+      authUrl.searchParams.set('state', state);
       authUrl.searchParams.set('client_id', store.clientId);
       authUrl.searchParams.set('redirect_uri', redirectUri);
       authUrl.searchParams.set('response_type', 'code');
@@ -208,30 +235,18 @@ const server = http.createServer(async (req, res) => {
       authUrl.searchParams.set('access_type', 'offline');
       authUrl.searchParams.set('prompt', 'select_account consent');
 
-      res.writeHead(302, { Location: authUrl.toString() });
-      return res.end();
+      return sendJson(res, 200, { url: authUrl.toString() });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/oauth/google/callback') {
       const code = url.searchParams.get('code');
       const err = url.searchParams.get('error');
-      if (!err && !code) {
-        // Visited callback URL directly — start OAuth flow if credentials exist, else return home
-        const store = loadTokens();
-        if (store.clientId && store.clientSecret) {
-          res.writeHead(302, { Location: '/api/oauth/google/start' });
-          return res.end();
-        }
-        res.writeHead(302, { Location: '/' });
-        return res.end();
-      }
-      if (err || !code) {
-        res.writeHead(200, { 'Content-Type': 'text/html' });
-        return res.end(
-          `<html><body style="font-family:sans-serif;padding:32px;"><h2>Google Authorization Cancelled</h2><p>${
-            err || 'No authorization code received.'
-          }</p><p><a href="/">Return to b2b arena</a></p></body></html>`
-        );
+      const state = url.searchParams.get('state') || '';
+      const expires = pendingStates.get(state);
+      pendingStates.delete(state);
+      if (!expires || expires <= Date.now() || err || !code) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('Authorization expired, was cancelled, or could not be verified. Start again from Email Credentials.');
       }
 
       const store = loadTokens();
@@ -248,14 +263,8 @@ const server = http.createServer(async (req, res) => {
       });
       const tokenJson = await tokenResp.json();
       if (!tokenResp.ok || !tokenJson.access_token) {
-        res.writeHead(400, { 'Content-Type': 'text/html' });
-        return res.end(
-          `<html><body style="font-family:sans-serif;padding:32px;"><h2>OAuth Token Exchange Failed</h2><pre>${JSON.stringify(
-            tokenJson,
-            null,
-            2
-          )}</pre><p>Make sure <code>${redirectUri}</code> is added under Authorized redirect URIs in Google Cloud Console.</p><p><a href="/">Return to b2b arena</a></p></body></html>`
-        );
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('Google token exchange failed. Check the client credentials and authorized redirect URI, then try again.');
       }
 
       let connectedEmail = store.senderEmail;
@@ -272,18 +281,18 @@ const server = http.createServer(async (req, res) => {
       saveTokens({
         ...store,
         accessToken: tokenJson.access_token,
-        refreshToken: tokenJson.refresh_token || store.refreshToken,
+        refreshToken: tokenJson.refresh_token || '',
         expiresAt: Date.now() + (tokenJson.expires_in || 3600) * 1000,
         connectedEmail,
       });
 
-      res.writeHead(302, { Location: 'http://localhost:5173/email-credentials?gmail_connected=1' });
+      res.writeHead(302, { Location: new URL('/email-credentials?gmail_connected=1', publicUrl).href });
       return res.end();
     }
 
     if (req.method === 'POST' && url.pathname === '/api/email/send') {
       const body = await readJsonBody(req);
-      const messages = Array.isArray(body.messages) ? body.messages : [];
+      const messages = Array.isArray(body?.messages) ? body.messages : [];
       if (messages.length === 0) {
         return sendJson(res, 400, { error: 'No messages provided.' });
       }
@@ -295,8 +304,9 @@ const server = http.createServer(async (req, res) => {
 
       const results = [];
       for (const m of messages) {
-        if (!m.to) {
-          results.push({ id: m.id, email: m.to, ok: false, error: 'Missing recipient email' });
+        if (!m || !validEmail(m.to) || (fromEmail && !validEmail(fromEmail)) ||
+            (m.subject != null && typeof m.subject !== 'string') || (m.html != null && typeof m.html !== 'string')) {
+          results.push({ id: m?.id, email: m?.to, ok: false, error: 'Invalid email message' });
           continue;
         }
         try {
@@ -357,6 +367,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`b2b-arena Gmail relay listening on http://127.0.0.1:${PORT}`);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (RELAY_KEY.length < 32) throw Error('Configure EMAIL_RELAY_KEY with at least 32 random characters.');
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(`B2B ARENA Gmail relay listening on http://127.0.0.1:${PORT}`);
+  });
+}

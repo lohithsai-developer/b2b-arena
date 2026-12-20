@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -6,6 +6,7 @@ import {
   CalendarDays,
   Camera,
   CameraOff,
+  ImagePlus,
   CheckCircle2,
   Lock,
   MapPin,
@@ -17,6 +18,7 @@ import {
 import { useArena } from '../context/ArenaContext';
 import type { ScanLogEntry } from '../types';
 import { formatDate, formatTime, formatTimestamp } from '../utils/helpers';
+import { createScanLatch } from '../utils/scanner';
 import { EventStatusBadge } from './ui/RoleBadge';
 
 interface QRScannerViewProps {
@@ -54,10 +56,6 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
 
   const [selectedEventId, setSelectedEventId] = useState<string>(initialEventId || '');
 
-  useEffect(() => {
-    setSelectedEventId(initialEventId || '');
-  }, [initialEventId]);
-
   const chooseEvent = (id: string) => {
     setSelectedEventId(id);
     onSelectEvent?.(id || null);
@@ -69,7 +67,7 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const rafRef = useRef<number | null>(null);
+
 
   const selectedEvent = state.events.find((e) => e.id === selectedEventId) || null;
   const eventParticipants = useMemo(
@@ -85,83 +83,117 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
       !selectedEvent?.volunteerScanEnabled ||
       !selectedEvent?.assignedVolunteerIds.includes(currentUser.id));
 
-  const stopCamera = () => {
-    if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    rafRef.current = null;
+  const stopCamera = useCallback(() => {
+
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current.getTracks().forEach((t) => { t.stop(); });
       streamRef.current = null;
     }
     setCameraActive(false);
-  };
+  }, []);
+
+  useEffect(() => {
+    setSelectedEventId(initialEventId || '');
+    setManualCode('');
+    setCameraError('');
+    stopCamera();
+  }, [initialEventId, stopCamera]);
 
   useEffect(() => {
     return () => stopCamera();
-  }, []);
+  }, [stopCamera]);
 
-  const handleScanCode = (code: string) => {
-    if (!selectedEventId || !code.trim()) return;
-    const res = processQRScan(selectedEventId, code);
-    setLastResult(res);
-    setManualCode('');
+  const locked = useRef(false);
+  const [busy,setBusy] = useState(false);
+  const [failure,setFailure] = useState('');
+  const resultDialog = useRef<HTMLDialogElement>(null);
+  const manual = useRef<HTMLInputElement>(null);
+  useEffect(()=>{
+    if (lastResult || failure) resultDialog.current?.showModal();
+  },[lastResult,failure]);
+
+  const handleScanCode = async (code:string) => {
+    if (locked.current || !code.trim()) return;
+    locked.current=true;
+    setBusy(true);
+    try {
+      const entry=await processQRScan(selectedEventId,code.trim());
+      setLastResult(entry);
+      setManualCode('');
+      navigator.vibrate?.(entry.result==='verified'?100:[90,60,90]);
+    } catch(error) {
+      setFailure(error instanceof Error ? error.message : 'Connection lost. Retry.');
+    } finally { setBusy(false); }
+  };
+  const scanHandler = useRef(handleScanCode);
+  scanHandler.current = handleScanCode;
+
+  useEffect(()=>{
+    if (!cameraActive || volunteerBlocked) return;
+    let disposed=false;
+    const canvas=document.createElement('canvas');
+    const context=canvas.getContext('2d',{willReadFrequently:true});
+    let timer:number;
+    const acceptScan = createScanLatch();
+    async function readFrame() {
+      const video=videoRef.current;
+      if (disposed || !video || !context) return;
+      if (!locked.current && video.readyState>=2 && video.videoWidth) {
+        try {
+          const {default:decode}=await import('jsqr');
+          if(disposed) return;
+          canvas.width=Math.min(720,video.videoWidth);
+          canvas.height=Math.round(canvas.width*video.videoHeight/video.videoWidth);
+          context.drawImage(video,0,0,canvas.width,canvas.height);
+          const pixels=context.getImageData(0,0,canvas.width,canvas.height);
+          const match=decode(pixels.data,pixels.width,pixels.height);
+          if (acceptScan(match?.data) && match) void scanHandler.current(match.data);
+        } catch { stopCamera(); setCameraError('Could not read video. Enter the pass code below.'); return; }
+      }
+      timer=window.setTimeout(readFrame,160);
+    }
+    void readFrame();
+    return ()=>{disposed=true;clearTimeout(timer);};
+  },[cameraActive,volunteerBlocked,stopCamera]);
+
+  const imageInput = useRef<HTMLInputElement>(null);
+  const scanImage = async (file: File) => {
+    setCameraError('');
+    setBusy(true);
+    try {
+      const {default: decode} = await import('jsqr');
+      const image = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      const scale = Math.min(1, 1800 / Math.max(image.width, image.height));
+      canvas.width = Math.round(image.width * scale);
+      canvas.height = Math.round(image.height * scale);
+      const ctx = canvas.getContext('2d')!;
+      try {
+        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      } finally {
+        image.close();
+      }
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const match = decode(pixels.data, pixels.width, pixels.height);
+      if (!match) throw Error();
+      await handleScanCode(match.data);
+    } catch {
+      setCameraError('No readable QR found. Try a clear image of the full pass or enter its code.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const startCamera = async () => {
     setCameraError('');
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Camera API is not available in this browser. Use manual ticket entry below.');
-      return;
-    }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
+      const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+      if (!videoRef.current || streamRef.current) { stream.getTracks().forEach(track=>{ track.stop(); }); return; }
+      streamRef.current=stream;
+      videoRef.current.srcObject=stream;
+      await videoRef.current.play();
       setCameraActive(true);
-
-      // Use native BarcodeDetector if available
-      const DetectorCtor = (window as unknown as {
-        BarcodeDetector?: new (opts: { formats: string[] }) => {
-          detect: (src: HTMLVideoElement) => Promise<Array<{ rawValue: string }>>;
-        };
-      }).BarcodeDetector;
-
-      if (DetectorCtor) {
-        const detector = new DetectorCtor({ formats: ['qr_code'] });
-        let lastScanned = '';
-        let lastScannedAt = 0;
-
-        const tick = async () => {
-          if (!videoRef.current || !streamRef.current) return;
-          try {
-            const codes = await detector.detect(videoRef.current);
-            if (codes.length > 0) {
-              const raw = codes[0].rawValue;
-              const now = Date.now();
-              if (raw && (raw !== lastScanned || now - lastScannedAt > 3000)) {
-                lastScanned = raw;
-                lastScannedAt = now;
-                handleScanCode(raw);
-              }
-            }
-          } catch {
-            // Keep scanning
-          }
-          rafRef.current = requestAnimationFrame(tick);
-        };
-        rafRef.current = requestAnimationFrame(tick);
-      } else {
-        setCameraError(
-          'Live video started, though this browser does not support automatic BarcodeDetector QR decoding. Use manual code input or quick-test buttons.'
-        );
-      }
-    } catch {
-      setCameraError('Camera permission denied or no camera detected. Use manual ticket entry below.');
-    }
+    } catch { stopCamera(); setCameraError('Camera unavailable. Allow camera access or enter the pass code below.'); }
   };
 
   const eventScanLogs = state.scanLogs.filter((l) => l.eventId === selectedEventId);
@@ -188,7 +220,7 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
             chooseEvent(evt.id);
             setLastResult(null);
           }}
-          className="card-surface group flex flex-col justify-between p-5 text-left transition-all hover:border-brand-orange/60 hover:shadow-elevated"
+          className="card-surface group flex flex-col justify-between p-5 text-left transition-colors hover:border-brand-orange/60 hover:shadow-elevated"
         >
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -328,7 +360,7 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
           </label>
           <select
             id="scanner-event-select"
-            value={selectedEventId}
+            disabled={busy} value={selectedEventId}
             onChange={(e) => {
               stopCamera();
               chooseEvent(e.target.value);
@@ -390,7 +422,7 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
 
             {/* Camera viewport */}
             <div className="card-surface overflow-hidden">
-              <div className="relative flex aspect-[16/10] w-full flex-col items-center justify-center bg-canvas-dark text-white">
+              <div className="relative flex min-h-80 aspect-square sm:aspect-[16/10] w-full flex-col items-center justify-center bg-canvas-dark text-white">
                 <video
                   ref={videoRef}
                   muted
@@ -410,11 +442,21 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
                     </p>
                     <button
                       type="button"
-                      onClick={startCamera}
+                      disabled={busy} onClick={startCamera}
                       className="btn-primary mt-5"
                     >
                       <Camera className="h-4 w-4" />
                       Start Camera
+                    </button>
+                    <input hidden type="file" accept="image/png,image/jpeg,image/webp" ref={imageInput}
+                      aria-label="Choose QR image" onChange={e=>{
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) void scanImage(file);
+                      }}/>
+                    <button type="button" disabled={busy} onClick={()=>imageInput.current?.click()}
+                      className="mt-1 inline-flex items-center gap-2 text-sm font-semibold text-white hover:underline">
+                      <ImagePlus size={17}/> Scan QR image
                     </button>
                   </div>
                 )}
@@ -437,12 +479,13 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
               </div>
 
               {cameraError && (
-                <div className="border-t border-border-subtle bg-brand-amber-light/40 px-4 py-2.5 text-xs text-ink-secondary">
+                <div role="alert" className="border-t border-border-subtle bg-brand-amber-light/40 px-4 py-2.5 text-xs text-ink-secondary">
                   {cameraError}
                 </div>
               )}
 
               {/* Manual ticket entry */}
+              <label className="block px-4 pt-4 text-sm font-semibold" htmlFor="manual-pass">Pass code or signed token</label>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -454,91 +497,39 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
                   <QrCode className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle" />
                   <input
                     type="text"
-                    value={manualCode}
+                    id="manual-pass" ref={manual} autoComplete="off" autoCapitalize="none" spellCheck={false} value={manualCode}
                     onChange={(e) => setManualCode(e.target.value)}
-                    placeholder="Enter ticket code (e.g. B2B-BFM-103C)"
-                    className="input-field pl-9 font-mono uppercase"
+                    placeholder="16-character code"
+                    className="input-field pl-9 font-mono"
                   />
                 </div>
-                <button type="submit" className="btn-teal shrink-0">
-                  Verify Pass
+                <button type="submit" disabled={busy || !manualCode.trim()} className="btn-teal shrink-0">
+                  {busy?'Checking…':'Verify pass'}
                 </button>
               </form>
             </div>
 
-            {/* Instant verification feedback */}
-            {lastResult && (
-              <div
-                role="status"
-                className={`rounded-xl border p-4 flex items-start gap-3 ${
-                  lastResult.result === 'verified'
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                    : lastResult.result === 'duplicate'
-                      ? 'border-brand-amber/40 bg-brand-amber-light/70 text-ink'
-                      : 'border-red-200 bg-red-50 text-red-900'
-                }`}
-              >
-                {lastResult.result === 'verified' ? (
-                  <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
-                ) : lastResult.result === 'duplicate' ? (
-                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-brand-orange-ink" />
-                ) : (
-                  <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-700" />
-                )}
-                <div>
-                  <p className="font-display text-base font-semibold">
-                    {lastResult.result === 'verified'
-                      ? `Verified · ${lastResult.participantName}`
-                      : lastResult.result === 'duplicate'
-                        ? `Already Checked In · ${lastResult.participantName}`
-                        : lastResult.result === 'revoked'
-                          ? `Revoked Ticket · ${lastResult.participantName}`
-                          : lastResult.result === 'connection_error'
-                            ? 'Connection Error (Online-Only Check-In)'
-                            : lastResult.result === 'wrong_event'
-                              ? `Wrong Event Pass · ${lastResult.participantName}`
-                              : 'Invalid QR Code'}
-                  </p>
-                  <p className="mt-0.5 text-xs opacity-85">
-                    {lastResult.message} ({lastResult.ticketCode})
-                  </p>
+            <dialog ref={resultDialog} aria-label="Scan result" onClose={()=>{
+              setLastResult(null); setFailure(''); locked.current=false;
+              if(!cameraActive) manual.current?.focus();
+            }} className={`fixed inset-0 !m-0 h-dvh max-h-none w-full max-w-none text-center overscroll-contain ${lastResult?.result==='verified'?'bg-emerald-800 text-white':lastResult?.result==='duplicate'?'bg-brand-amber-light text-ink':'bg-red-800 text-white'}`}>
+              <div className="flex min-h-full flex-col items-center justify-center gap-6 p-6">
+                {lastResult?.result==='verified'?<CheckCircle2 size={80}/>:lastResult?.result==='duplicate'?<AlertTriangle size={80}/>:<XCircle size={80}/>}
+                <div aria-live="assertive" role="status">
+                  <h2 className="text-4xl font-bold">{failure?'Scan unconfirmed':lastResult?.ticketCode}</h2>
+                  <p className="mt-3 text-2xl">{lastResult?.participantName}</p>
+                  {lastResult?.result === 'duplicate' && <p className="mt-3 font-semibold">No additional check-in recorded.</p>}
+                  <p className="mt-2">{failure || lastResult?.message}</p>
                 </div>
+                <button type="button" className="btn-secondary min-h-14 px-8 text-lg" onClick={()=>resultDialog.current?.close()}>Scan next pass</button>
               </div>
-            )}
-
-            {/* Quick demo simulate buttons */}
-            {pendingParticipants.length > 0 && (
-              <div className="card-surface p-4">
-                <p className="label-kicker">Quick Test Scan (Pending Attendees)</p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {pendingParticipants.slice(0, 6).map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => handleScanCode(p.ticketCode)}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-canvas-card px-3 py-1.5 text-xs font-medium text-ink hover:border-brand-orange hover:bg-brand-orange-soft hover:text-brand-orange-ink"
-                    >
-                      <QrCode className="h-3.5 w-3.5" />
-                      {p.name}
-                      {p.teamName && (
-                        <span className="rounded bg-brand-teal-soft px-1.5 py-0.5 text-[10px] font-semibold text-brand-teal">
-                          {p.teamName}
-                        </span>
-                      )}
-                      <span className="font-mono text-[10px] text-ink-subtle">
-                        {p.ticketCode}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+            </dialog>
           </section>
 
           {/* Right column: progress & live scan log */}
           <section className="lg:col-span-5 space-y-4">
             <div className="card-surface p-5">
-              <p className="label-kicker">Live Tally</p>
+              <p className="label-kicker">Local attendance</p>
               <p className="mt-2 font-display text-3xl font-semibold text-ink">
                 {checkedCount}{' '}
                 <span className="text-base font-normal text-ink-subtle">
@@ -550,7 +541,7 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
               </p>
               <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-canvas-subtle">
                 <div
-                  className="h-full rounded-full bg-brand-orange transition-all"
+                  className="h-full rounded-full bg-brand-orange transition-colors"
                   style={{
                     width: `${
                       eventParticipants.length > 0
@@ -574,8 +565,10 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
                       <p className="truncate text-xs font-semibold text-ink">
                         {log.participantName || log.ticketCode}
                       </p>
-                      <p className="truncate text-[11px] text-ink-subtle">
-                        {log.ticketCode} · {log.scannedBy}
+                      <p className="text-[11px] text-ink-subtle">
+                        {log.message && (log.ticketCode === 'Checked in' || log.ticketCode === 'Already checked in')
+                          ? `Original check-in · ${log.message}`
+                          : `${log.ticketCode} · ${log.scannedBy}`}
                       </p>
                     </div>
                     <div className="shrink-0 text-right">
