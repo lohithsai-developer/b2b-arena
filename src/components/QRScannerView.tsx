@@ -12,6 +12,7 @@ import {
   MapPin,
   QrCode,
   ScanLine,
+  SwitchCamera,
   Unlock,
   XCircle,
 } from 'lucide-react';
@@ -19,6 +20,7 @@ import { useArena } from '../context/ArenaContext';
 import type { ScanLogEntry } from '../types';
 import { formatDate, formatTime, formatTimestamp } from '../utils/helpers';
 import { createScanLatch } from '../utils/scanner';
+import { cameraErrorMessage, openCamera, type CameraFacing } from '../utils/camera';
 import { EventStatusBadge } from './ui/RoleBadge';
 
 interface QRScannerViewProps {
@@ -63,10 +65,13 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
   const [manualCode, setManualCode] = useState('');
   const [lastResult, setLastResult] = useState<ScanLogEntry | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStarting, setCameraStarting] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<CameraFacing>('environment');
   const [cameraError, setCameraError] = useState('');
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraRequest = useRef(0);
 
 
   const selectedEvent = state.events.find((e) => e.id === selectedEventId) || null;
@@ -84,12 +89,14 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
       !selectedEvent?.assignedVolunteerIds.includes(currentUser.id));
 
   const stopCamera = useCallback(() => {
-
+    cameraRequest.current++;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => { t.stop(); });
       streamRef.current = null;
     }
+    if (videoRef.current) videoRef.current.srcObject = null;
     setCameraActive(false);
+    setCameraStarting(false);
   }, []);
 
   useEffect(() => {
@@ -184,16 +191,43 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
     }
   };
 
-  const startCamera = async () => {
+  const startCamera = async (facing: CameraFacing = 'environment', switching = false) => {
     setCameraError('');
+    if (!window.isSecureContext) {
+      setCameraError('Camera access requires HTTPS or localhost. Open this site using a secure address.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('This browser does not support camera access. Update your browser or enter the pass code below.');
+      return;
+    }
+    const request = ++cameraRequest.current;
+    setCameraStarting(true);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
-      if (!videoRef.current || streamRef.current) { stream.getTracks().forEach(track=>{ track.stop(); }); return; }
+      const stream = await openCamera(navigator.mediaDevices, facing, !switching);
+      if (request !== cameraRequest.current || !videoRef.current) {
+        stream.getTracks().forEach(track => { track.stop(); });
+        return;
+      }
       streamRef.current=stream;
       videoRef.current.srcObject=stream;
       await videoRef.current.play();
+      if (request !== cameraRequest.current) return;
+      const actualFacing = stream.getVideoTracks()[0]?.getSettings().facingMode;
+      setCameraFacing(actualFacing === 'user' || actualFacing === 'environment' ? actualFacing : facing);
       setCameraActive(true);
-    } catch { stopCamera(); setCameraError('Camera unavailable. Allow camera access or enter the pass code below.'); }
+      setCameraStarting(false);
+    } catch (error) {
+      if (request !== cameraRequest.current) return;
+      stopCamera();
+      setCameraError(cameraErrorMessage(error));
+    }
+  };
+
+  const switchCamera = () => {
+    const next = cameraFacing === 'environment' ? 'user' : 'environment';
+    stopCamera();
+    void startCamera(next, true);
   };
 
   const eventScanLogs = state.scanLogs.filter((l) => l.eventId === selectedEventId);
@@ -442,11 +476,11 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
                     </p>
                     <button
                       type="button"
-                      disabled={busy} onClick={startCamera}
+                      disabled={busy || cameraStarting} onClick={() => void startCamera()}
                       className="btn-primary mt-5"
                     >
                       <Camera className="h-4 w-4" />
-                      Start Camera
+                      {cameraStarting ? 'Starting camera…' : 'Start Camera'}
                     </button>
                     <input hidden type="file" accept="image/png,image/jpeg,image/webp" ref={imageInput}
                       aria-label="Choose QR image" onChange={e=>{
@@ -466,14 +500,21 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
                     <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                       <div className="h-44 w-44 rounded-2xl border-2 border-brand-amber-light/90 shadow-[0_0_0_9999px_rgba(17,18,21,0.35)]" />
                     </div>
+                    <div className="absolute bottom-4 right-4 flex flex-wrap justify-end gap-2">
+                    <button type="button" onClick={switchCamera}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-ink/80 px-3.5 py-2 text-xs font-semibold text-white hover:bg-ink">
+                      <SwitchCamera className="h-4 w-4" />
+                      Switch to {cameraFacing === 'environment' ? 'front' : 'back'} camera
+                    </button>
                     <button
                       type="button"
                       onClick={stopCamera}
-                      className="absolute bottom-4 right-4 inline-flex items-center gap-1.5 rounded-full bg-ink/80 px-3.5 py-2 text-xs font-semibold text-white hover:bg-ink"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-ink/80 px-3.5 py-2 text-xs font-semibold text-white hover:bg-ink"
                     >
                       <CameraOff className="h-3.5 w-3.5" />
                       Stop Camera
                     </button>
+                    </div>
                   </>
                 )}
               </div>
