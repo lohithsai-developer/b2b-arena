@@ -174,3 +174,75 @@ dialog > .card-surface { max-height: 92dvh; overflow-y: auto; overscroll-behavio
 @container (min-width: 420px) {
   .event-meta { flex-direction: row; }
 }
+
+/* Keep navigation and form feedback consistent across workspace sections. */
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+dialog.form-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(32rem, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+dialog.form-dialog > .card-surface {
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+dialog.form-dialog::backdrop { background: rgb(23 54 58 / 45%); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .tab-transition { animation: view-in 160ms var(--ease-out); }
+  .login-page { animation: view-in 160ms var(--ease-out); }
+  .progress-fill { transition: transform 220ms var(--ease-out); }
+  .overview-view circle[stroke-dasharray] {
+    transition: stroke-dasharray 220ms var(--ease-out);
+  }
+  :is(.btn-primary, .btn-secondary, .btn-teal, .btn-danger):enabled {
+    transition: background-color 150ms ease, border-color 150ms ease, transform 150ms var(--ease-out);
+  }
+  :is(.btn-primary, .btn-secondary, .btn-teal, .btn-danger):enabled:active:not(:focus-visible) {
+    transform: scale(.96);
+  }
+  :is(.workspace-sidebar nav button, nav[aria-label="Mobile bottom navigation"] button,
+    .chat-channel-row, .chat-quick-tab, .login-role, button.card-surface) {
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+  dialog:modal > .card-surface { animation: panel-in 200ms var(--ease-out); }
+  dialog[aria-label="Workspace navigation"] > aside {
+    animation: drawer-in 240ms var(--ease-drawer);
+  }
+  dialog[aria-label="Scan result"][open] { animation: view-in 120ms var(--ease-out); }
+  html:has(:focus-visible) :is(.tab-transition, .login-page, dialog:modal > .card-surface,
+    dialog[aria-label="Workspace navigation"] > aside) { animation: none; }
+}
+@keyframes view-in { from { opacity: .65; } to { opacity: 1; } }
+@keyframes panel-in {
+  from { opacity: 0; transform: translateY(6px) scale(.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes drawer-in { from { transform: translateX(-100%); } to { transform: none; } }
+
+@media (max-width: 767px) {
+  body:has(.arena-feedback) .workspace-shell header.sticky { padding-right: 64px; gap: 6px; }
+  body:has(.arena-feedback) .workspace-shell header.sticky > div { gap: 6px; min-width: 0; }
+  body:has(.arena-feedback) .login-topbar { padding-right: 56px; }
+  .arena-feedback { top: 8px !important; right: 8px !important; bottom: auto !important; }
+}
+@media (max-width: 400px) {
+  body:has(.arena-feedback) .workspace-shell header.sticky img { max-width: 68px; }
+  body:has(.arena-feedback) .workspace-shell header.sticky > div > div { gap: 5px; }
+  body:has(.arena-feedback) .workspace-shell header.sticky span { white-space: nowrap; }
+  body:has(.arena-feedback) .workspace-shell header.sticky > div > div > span {
+    font-size: 12px;
+    letter-spacing: 0;
+  }
+}

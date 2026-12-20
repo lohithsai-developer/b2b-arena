@@ -115,6 +115,7 @@
   .chat-composer { padding: 9px; }
   .chat-message { gap: 8px; }
   .chat-avatar { flex-basis: 32px; width: 32px; height: 32px; }
+  .chat-message-menu summary { width: 44px; height: 44px; }
 }
 @media (max-width: 420px) {
   .chat-page-heading .label-kicker { display: none; }

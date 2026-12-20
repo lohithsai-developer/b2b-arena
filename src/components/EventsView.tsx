@@ -628,8 +628,8 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </p>
               <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-white">
                 <div
-                  className="h-full rounded-full bg-brand-orange transition-colors"
-                  style={{ width: `${pct}%` }}
+                  className="progress-fill h-full w-full origin-left rounded-full bg-brand-orange"
+                  style={{ transform: `scaleX(${pct / 100})` }}
                 />
               </div>
               <p className="mt-2 text-xs text-ink-subtle">{pct}% checked in</p>

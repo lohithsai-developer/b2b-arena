@@ -237,7 +237,7 @@ export const TasksView: React.FC = () => {
           return (
             <article
               key={t.id}
-              className={`card-surface flex flex-col gap-4 p-5 transition-all sm:flex-row sm:items-center sm:justify-between ${
+              className={`card-surface flex flex-col gap-4 p-5 transition-colors sm:flex-row sm:items-center sm:justify-between ${
                 isCompleted ? 'bg-canvas-subtle/50' : 'hover:shadow-elevated'
               }`}
             >
@@ -360,10 +360,10 @@ export const TasksView: React.FC = () => {
 
       {/* Assign Task Modal */}
       {showModal && isManager && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[1px]"
-          role="dialog"
-          aria-modal="true"
+        <dialog
+          ref={node=>{ if(node && !node.open) node.showModal(); }}
+          onCancel={()=>setShowModal(false)}
+          className="form-dialog"
           aria-label="Assign New Task"
         >
           <form
@@ -496,7 +496,7 @@ export const TasksView: React.FC = () => {
               </button>
             </div>
           </form>
-        </div>
+        </dialog>
       )}
     </div>
   );

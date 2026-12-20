@@ -497,7 +497,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
               setSentRecipients([]);
               chooseEvent(GENERAL_BROADCAST_ID);
             }}
-            className="card-surface group flex w-full flex-col justify-between gap-4 border-brand-orange/30 bg-gradient-to-br from-canvas-card to-brand-amber-light/20 p-5 text-left transition-all hover:border-brand-orange hover:shadow-md sm:flex-row sm:items-center"
+            className="card-surface group flex w-full flex-col justify-between gap-4 border-brand-orange/30 bg-gradient-to-br from-canvas-card to-brand-amber-light/20 p-5 text-left transition-colors hover:border-brand-orange hover:shadow-md sm:flex-row sm:items-center"
           >
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -548,7 +548,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
                   setSentRecipients([]);
                   chooseEvent(evt.id);
                 }}
-                className="card-surface group flex flex-col justify-between p-5 text-left transition-all hover:border-brand-teal/60 hover:shadow-elevated"
+                className="card-surface group flex flex-col justify-between p-5 text-left transition-colors hover:border-brand-teal/60 hover:shadow-elevated"
               >
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -816,7 +816,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
                   title="Email HTML preview"
                   sandbox=""
                   srcDoc={renderedPreview}
-                  className={`h-[480px] rounded-lg border border-border-subtle bg-white transition-all ${
+                  className={`h-[480px] rounded-lg border border-border-subtle bg-white ${
                     previewMode === 'mobile' ? 'w-[340px]' : 'w-full'
                   }`}
                 />

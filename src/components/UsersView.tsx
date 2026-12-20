@@ -287,7 +287,9 @@ export const UsersView: React.FC = () => {
 
       {/* Add/Edit User Modal */}
       {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[1px]">
+        <dialog ref={node=>{ if(node && !node.open) node.showModal(); }}
+          onCancel={()=>setShowModal(false)} className="form-dialog"
+          aria-label={editingUser ? 'Edit team member' : 'Add team member'}>
           <form
             onSubmit={handleSubmit}
             className="card-surface max-h-[92vh] w-full max-w-lg overflow-y-auto p-6 shadow-elevated space-y-4"
@@ -443,7 +445,7 @@ export const UsersView: React.FC = () => {
               </button>
             </div>
           </form>
-        </div>
+        </dialog>
       )}
     </div>
   );

@@ -24,7 +24,6 @@ interface NavItem {
   label: string;
   icon: ArenaIconName;
   roles: Role[];
-  badge?: string;
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -69,7 +68,6 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Email Automation',
     icon: 'mail',
     roles: ['co_lead'],
-    badge: 'Co-Lead',
   },
   {
     id: 'email_credentials',
@@ -186,17 +184,6 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <ArenaIcon name={item.icon} className="h-7 w-7" lazy />
                   {item.label}
                 </span>
-                {item.badge && (
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-                      active
-                        ? 'bg-brand-teal text-white'
-                        : 'bg-brand-teal-soft text-brand-teal'
-                    }`}
-                  >
-                    {item.badge}
-                  </span>
-                )}
               </button>
             );
           })}

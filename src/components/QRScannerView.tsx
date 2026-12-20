@@ -541,13 +541,13 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
               </p>
               <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-canvas-subtle">
                 <div
-                  className="h-full rounded-full bg-brand-orange transition-colors"
+                  className="progress-fill h-full w-full origin-left rounded-full bg-brand-orange"
                   style={{
-                    width: `${
+                    transform: `scaleX(${
                       eventParticipants.length > 0
-                        ? Math.round((checkedCount / eventParticipants.length) * 100)
+                        ? checkedCount / eventParticipants.length
                         : 0
-                    }%`,
+                    })`,
                   }}
                 />
               </div>
