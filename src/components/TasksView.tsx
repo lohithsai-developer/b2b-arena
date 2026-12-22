@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
-import { ROLE_LABELS } from '../data/seed';
+import { ROLE_LABELS } from '../data/catalog';
 import type { TaskPriority } from '../types';
 import { formatDate } from '../utils/helpers';
 import { RoleBadge } from './ui/RoleBadge';

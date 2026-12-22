@@ -1,4 +1,5 @@
 import { requestAccessKey } from './accessKey';
+import { demoMode } from './workspace';
 
 let key = '';
 export function forgetEmailKey() {
@@ -10,11 +11,11 @@ export function emailStatus() {
 }
 
 export async function emailRequest(path: string, options: RequestInit = {}) {
-  if (!key) key = await requestAccessKey('email');
-  if (!key) throw Error('Email relay key required.');
+  if (demoMode && !key) key = await requestAccessKey('email');
+  if (demoMode && !key) throw Error('Email relay key required.');
   const response = await fetch(path, {
     ...options,
-    headers: { ...options.headers, Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    headers: { ...options.headers, ...(demoMode ? { Authorization: 'Bearer ' + key } : {}), 'Content-Type': 'application/json' },
   });
   const data = await response.json();
   if (response.status === 401) forgetEmailKey();

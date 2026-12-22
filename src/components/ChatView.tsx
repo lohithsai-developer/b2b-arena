@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, ChevronDown, MoreHorizontal, Pin, Plus, Search, Send, Trash2 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
-import { ROLE_LABELS } from '../data/seed';
+import { ROLE_LABELS } from '../data/catalog';
 import type { Role } from '../types';
 import { ArenaIcon, type ArenaIconName } from './ui/ArenaIcon';
 import './chat.css';
@@ -48,13 +48,19 @@ function messageTime(date: string) {
 }
 
 export const ChatView: React.FC<ChatViewProps> = ({ initialChannel, onSelectChannel }) => {
-  const { state, currentUser, isManager, sendMessage, togglePinMessage, deleteMessage, addChatGroup, removeChatGroup } = useArena();
+  const { state, currentUser, notice, isManager, sendMessage, togglePinMessage, deleteMessage, addChatGroup, removeChatGroup } = useArena();
   const [channel, setChannel] = useState(initialChannel || 'general');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [pinOnSend, setPinOnSend] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [failedChannel, setFailedChannel] = useState<string | null>(null);
+  const sendLock = useRef(false);
   const [query, setQuery] = useState('');
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [addingGroup, setAddingGroup] = useState(false);
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [groupFailed, setGroupFailed] = useState(false);
+  const groupLock = useRef(false);
   const [groupName, setGroupName] = useState('');
   const [groupDescription, setGroupDescription] = useState('');
   const [confirmation, setConfirmation] = useState<{ kind: 'message' | 'group'; id: string; name: string } | null>(null);
@@ -119,23 +125,52 @@ export const ChatView: React.FC<ChatViewProps> = ({ initialChannel, onSelectChan
     onSelectChannel?.(id);
   }
 
-  function send(event: React.FormEvent) {
+  async function send(event: React.FormEvent) {
     event.preventDefault();
-    if (!draft.trim()) return;
+    if (sendLock.current || !draft.trim()) return;
+    const sentChannel = channel;
+    const sentDraft = draft;
+    sendLock.current = true;
+    setSending(true);
+    setFailedChannel(null);
     atBottom.current = true;
-    sendMessage(channel, draft, isManager && pinOnSend);
-    setDrafts((previous) => ({ ...previous, [channel]: '' }));
-    setPinOnSend(false);
+    try {
+      if (!await sendMessage(sentChannel, sentDraft, isManager && pinOnSend)) {
+        setFailedChannel(sentChannel);
+        return;
+      }
+      setDrafts((previous) => previous[sentChannel] === sentDraft ? { ...previous, [sentChannel]: '' } : previous);
+      setPinOnSend(false);
+    } catch {
+      setFailedChannel(sentChannel);
+    } finally {
+      sendLock.current = false;
+      setSending(false);
+    }
   }
 
-  function createGroup(event: React.FormEvent) {
+  async function createGroup(event: React.FormEvent) {
     event.preventDefault();
-    if (!isAdmin || !groupName.trim()) return;
-    const group = addChatGroup(groupName, groupDescription);
-    setGroupName('');
-    setGroupDescription('');
-    setAddingGroup(false);
-    selectChannel(group.id);
+    if (!isAdmin || !groupName.trim() || groupLock.current) return;
+    groupLock.current = true;
+    setCreatingGroup(true);
+    setGroupFailed(false);
+    try {
+      const group = await addChatGroup(groupName, groupDescription);
+      if (!group) {
+        setGroupFailed(true);
+        return;
+      }
+      setGroupName('');
+      setGroupDescription('');
+      setAddingGroup(false);
+      selectChannel(group.id);
+    } catch {
+      setGroupFailed(true);
+    } finally {
+      groupLock.current = false;
+      setCreatingGroup(false);
+    }
   }
 
   function confirmRemoval() {
@@ -186,12 +221,13 @@ export const ChatView: React.FC<ChatViewProps> = ({ initialChannel, onSelectChan
               return <section className="chat-channel-section" key={label}>
                 <div className="chat-section-heading">
                   <h3>{label}</h3>
-                  {label === 'Groups' && isAdmin && !query && <button type="button" className="chat-small-action" onClick={() => setAddingGroup((value) => !value)} aria-label={addingGroup ? 'Cancel new group' : 'Create group'}>{addingGroup ? <Check size={16} /> : <Plus size={16} />}</button>}
+                  {label === 'Groups' && isAdmin && !query && <button type="button" disabled={creatingGroup} className="chat-small-action" onClick={() => { setGroupFailed(false); setAddingGroup((value) => !value); }} aria-label={addingGroup ? 'Cancel new group' : 'Create group'}>{addingGroup ? <Check size={16} /> : <Plus size={16} />}</button>}
                 </div>
                 {label === 'Groups' && addingGroup && isAdmin && !query && <form className="chat-group-form" onSubmit={createGroup}>
-                  <label>Group name<input className="input-field" required value={groupName} onChange={(event) => setGroupName(event.target.value)} /></label>
-                  <label>Description<input className="input-field" value={groupDescription} onChange={(event) => setGroupDescription(event.target.value)} /></label>
-                  <button className="btn-primary" type="submit">Create group</button>
+                  <label>Group name<input className="input-field" required maxLength={120} disabled={creatingGroup} value={groupName} onChange={(event) => setGroupName(event.target.value)} /></label>
+                  <label>Description<input className="input-field" maxLength={500} disabled={creatingGroup} value={groupDescription} onChange={(event) => setGroupDescription(event.target.value)} /></label>
+                  {groupFailed && <p role="alert" className="text-sm text-red-700">{notice || 'Group creation could not be confirmed. Check the channel list before retrying.'}</p>}
+                  <button className="btn-primary" disabled={creatingGroup} type="submit">{creatingGroup ? 'Creating…' : 'Create group'}</button>
                 </form>}
                 {filtered.map((item) => <div key={item.id} className={`chat-channel-row ${channel === item.id ? 'is-active' : ''}`}>
                   <button type="button" className="chat-channel-button" onClick={() => selectChannel(item.id)} aria-current={channel === item.id ? 'page' : undefined}>
@@ -274,7 +310,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ initialChannel, onSelectChan
 
           <form className="chat-composer" onSubmit={send}>
             <div className="chat-composer-box">
-              <textarea rows={1} value={draft} onChange={(event) => setDrafts((previous) => ({ ...previous, [channel]: event.target.value }))}
+              <textarea rows={1} maxLength={5000} disabled={sending} value={draft} onChange={(event) => setDrafts((previous) => ({ ...previous, [channel]: event.target.value }))}
                 aria-label={`Message ${active.name}`} placeholder={`Write a message to ${active.name}…`}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -284,10 +320,11 @@ export const ChatView: React.FC<ChatViewProps> = ({ initialChannel, onSelectChan
                 }} />
               <div className="chat-composer-actions">
                 <span className="chat-compose-hint">Enter to send · Shift + Enter for a new line</span>
-                {isManager && <button type="button" className={`chat-pin-toggle ${pinOnSend ? 'is-active' : ''}`} aria-pressed={pinOnSend} onClick={() => setPinOnSend((value) => !value)}><Pin size={16} /> <span>Pin</span></button>}
-                <button type="submit" className="chat-send" disabled={!draft.trim()}><Send size={16} /> Send</button>
+                {isManager && <button type="button" disabled={sending} className={`chat-pin-toggle ${pinOnSend ? 'is-active' : ''}`} aria-pressed={pinOnSend} onClick={() => setPinOnSend((value) => !value)}><Pin size={16} /> <span>Pin</span></button>}
+                <button type="submit" className="chat-send" disabled={sending || !draft.trim()}><Send size={16} /> {sending ? 'Sending…' : 'Send'}</button>
               </div>
             </div>
+            {failedChannel === channel && <p role="alert" className="mt-2 text-sm text-red-700">{notice || 'Message could not be confirmed. Check the conversation before retrying.'}</p>}
           </form>
         </section>
       </div>

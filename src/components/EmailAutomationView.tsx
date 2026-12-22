@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   ArrowLeft,
@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
 import { emailRequest, emailStatus } from '../utils/email';
-import { DEFAULT_TICKET_TEMPLATE } from '../data/seed';
+import { DEFAULT_TICKET_TEMPLATE } from '../data/catalog';
 import {
   buildMasterAttendees,
   formatDate,
@@ -85,6 +85,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
 }) => {
   const {
     state,
+    notice,
     saveEmailTemplate,
     deleteEmailTemplate,
     dispatchEmailCampaign,
@@ -114,6 +115,11 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
   const [tplSubject, setTplSubject] = useState('');
   const [tplHtml, setTplHtml] = useState(DEFAULT_TICKET_TEMPLATE);
   const [tplSavedNotice, setTplSavedNotice] = useState('');
+  const [templateSaving, setTemplateSaving] = useState(false);
+  const [templateFailed, setTemplateFailed] = useState(false);
+  const templateLock = useRef(false);
+  const templatesRef = useRef(state.emailTemplates);
+  templatesRef.current = state.emailTemplates;
   const [previewMode, setPreviewMode] = useState<'desktop' | 'mobile'>('desktop');
   const [sampleQrDataUrl, setSampleQrDataUrl] = useState('');
 
@@ -143,6 +149,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
   const [audience, setAudience] = useState<'all' | 'pending' | 'unemailed'>('all');
   const [generalAudience, setGeneralAudience] = useState<GeneralAudience>('everyone');
   const [sending, setSending] = useState(false);
+  const dispatchLock = useRef(false);
   const [sendResult, setSendResult] = useState('');
   const [sendError, setSendError] = useState('');
   const [sentRecipients, setSentRecipients] = useState<
@@ -238,7 +245,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
   // Sync template editor when switching event or selecting a template
   useEffect(() => {
     if (!selectedEventId || isCreatingNew) return;
-    const tpls = state.emailTemplates.filter((t) => t.eventId === selectedEventId);
+    const tpls = templatesRef.current.filter((t) => t.eventId === selectedEventId);
     const active = tpls.find((t) => t.id === selectedTplId) || tpls[0];
     if (active) {
       if (active.id !== selectedTplId) setSelectedTplId(active.id);
@@ -256,7 +263,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
       setTplSubject('Your QR pass for {{event_name}}');
       setTplHtml(DEFAULT_TICKET_TEMPLATE);
     }
-  }, [selectedEventId, selectedTplId, state.emailTemplates, isCreatingNew, isGeneralMode]);
+  }, [selectedEventId, selectedTplId, isCreatingNew, isGeneralMode]);
 
   const renderedPreview = useMemo(
     () =>
@@ -284,19 +291,34 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
     }).length;
   }, [state.participants, selectedEventId, audience, isGeneralMode, generalTargets.length]);
 
-  const handleSaveTemplate = () => {
-    if (!selectedEventId || !tplName.trim()) return;
-    const saved = saveEmailTemplate({
-      id: selectedTplId || undefined,
-      eventId: selectedEventId,
-      name: tplName.trim(),
-      subject: tplSubject.trim() || 'Event Update',
-      htmlBody: tplHtml,
-    });
-    setIsCreatingNew(false);
-    setSelectedTplId(saved.id);
-    setTplSavedNotice(`Saved template "${saved.name}".`);
-    setTimeout(() => setTplSavedNotice(''), 3000);
+  const handleSaveTemplate = async () => {
+    if (!selectedEventId || !tplName.trim() || templateLock.current) return;
+    templateLock.current = true;
+    setTemplateSaving(true);
+    setTemplateFailed(false);
+    setTplSavedNotice('');
+    try {
+      const saved = await saveEmailTemplate({
+        id: selectedTplId || undefined,
+        eventId: selectedEventId,
+        name: tplName.trim(),
+        subject: tplSubject.trim() || 'Event Update',
+        htmlBody: tplHtml,
+      });
+      if (!saved) {
+        setTemplateFailed(true);
+        return;
+      }
+      setIsCreatingNew(false);
+      setSelectedTplId(saved.id);
+      setTplSavedNotice(`Saved template "${saved.name}".`);
+      setTimeout(() => setTplSavedNotice(''), 3000);
+    } catch {
+      setTemplateFailed(true);
+    } finally {
+      templateLock.current = false;
+      setTemplateSaving(false);
+    }
   };
 
   const handleNewTemplate = () => {
@@ -314,12 +336,27 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
   };
 
   const handleDispatch = async () => {
-    if (!selectedEventId || audienceCount === 0) return;
+    if (dispatchLock.current || templateLock.current || !selectedEventId || audienceCount === 0) return;
+    dispatchLock.current = true;
+    setSending(true);
+    setSendError('');
+    setSendResult('');
+    try {
+      await dispatch();
+    } catch {
+      setSendError('The send could not be confirmed. Check Gmail Sent before retrying.');
+    } finally {
+      dispatchLock.current = false;
+      setSending(false);
+    }
+  };
+
+  const dispatch = async () => {
 
     let templateIdToUse = selectedTplId;
     let activeTpl = state.emailTemplates.find((t) => t.id === templateIdToUse);
     if (!activeTpl) {
-      const created = saveEmailTemplate({
+      const created = await saveEmailTemplate({
         eventId: selectedEventId,
         name:
           tplName.trim() ||
@@ -332,8 +369,13 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
         htmlBody:
           tplHtml || (isGeneralMode ? DEFAULT_GENERAL_TEMPLATE : DEFAULT_TICKET_TEMPLATE),
       });
+      if (!created) {
+        setSendError(notice || 'Could not save the template. No emails were sent.');
+        return;
+      }
       templateIdToUse = created.id;
       activeTpl = created;
+      setIsCreatingNew(false);
       setSelectedTplId(created.id);
     }
 
@@ -407,7 +449,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
           (data.results || []).map((r: { id: string; ok: boolean; error?: string }) => [r.id, r])
         );
 
-        const log = dispatchEmailCampaign({
+        const log = await dispatchEmailCampaign({
           eventId: selectedEventId,
           templateId: templateIdToUse,
           audience: isGeneralMode ? generalAudience : audience,
@@ -436,13 +478,14 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
         );
         setSendResult(
           `Gmail API sent ${data.sentCount} email${data.sentCount === 1 ? '' : 's'} for "${
-            log.eventName
+            log?.eventName || selectedEvent?.name || 'Generalised Broadcast'
           }"${data.failedCount > 0 ? ` (${data.failedCount} failed)` : ''}.`
         );
+        if (!log) setSendError('The emails were sent, but the dispatch log could not be saved. Check Gmail Sent and the workspace before retrying.');
         return;
       } catch (err) {
         setSending(false);
-        setSendError(err instanceof Error ? err.message : 'Failed to send via Gmail API.');
+        setSendError(`${err instanceof Error ? err.message : 'The send could not be confirmed.'} Check Gmail Sent before retrying.`);
         return;
       }
     }
@@ -676,6 +719,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
                 <button
                   key={t.id}
                   type="button"
+                  disabled={templateSaving || sending}
                   onClick={() => {
                     setIsCreatingNew(false);
                     setSelectedTplId(t.id);
@@ -691,6 +735,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
               ))}
               <button
                 type="button"
+                disabled={templateSaving || sending}
                 onClick={handleNewTemplate}
                 className="inline-flex items-center gap-1 rounded-lg border border-dashed border-border-strong px-3 py-1.5 text-xs font-semibold text-ink-muted hover:border-brand-orange hover:text-brand-orange-ink"
               >
@@ -703,6 +748,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
               {selectedTplId && (
                 <button
                   type="button"
+                  disabled={templateSaving || sending}
                   onClick={() => {
                     deleteEmailTemplate(selectedTplId);
                     setSelectedTplId('');
@@ -713,8 +759,8 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
                   Delete
                 </button>
               )}
-              <button type="button" onClick={handleSaveTemplate} className="btn-teal py-2 text-xs">
-                Save Template
+              <button type="button" disabled={templateSaving || sending || !tplName.trim()} onClick={handleSaveTemplate} className="btn-teal py-2 text-xs">
+                {templateSaving ? 'Saving…' : 'Save Template'}
               </button>
             </div>
           </div>
@@ -724,9 +770,10 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
               {tplSavedNotice}
             </div>
           )}
+          {templateFailed && <p role="alert" className="text-sm text-red-700">{notice || 'Could not save the template. Check the workspace before retrying.'}</p>}
 
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            <div className="card-surface p-4 space-y-3 lg:col-span-6">
+            <fieldset disabled={templateSaving || sending} className="card-surface p-4 space-y-3 lg:col-span-6">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor="emailautomation-template-name" className="label-kicker block mb-1">Template Name</label>
@@ -774,7 +821,7 @@ export const EmailAutomationView: React.FC<EmailAutomationViewProps> = ({
                   spellCheck={false}
                 />
               </div>
-            </div>
+            </fieldset>
 
             <div className="card-surface flex flex-col overflow-hidden lg:col-span-6">
               <div className="flex items-center justify-between border-b border-border-subtle bg-canvas-subtle/60 px-4 py-2.5">

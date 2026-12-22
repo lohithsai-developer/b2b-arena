@@ -1,4 +1,4 @@
-# b2b arena — BacktoBase Event Management System
+# B2B ARENA — BacktoBase Event Management System
 
 A lightweight event operations portal for BacktoBase teams to manage events, participants, unique QR check-ins, team tasks, central chat, and automated Gmail broadcasts.
 
@@ -6,34 +6,25 @@ A lightweight event operations portal for BacktoBase teams to manage events, par
 
 ---
 
-## Quick Start
+## Quick start
 
-1. **Install dependencies**
-   ```bash
-   npm install
-   ```
+Use Node.js 24 or later and run `npm install`.
 
-2. **Start the ticket service** (Node 24 or later)
+### Shared workspace
 
-   Set TICKET_SECRET and STAFF_ACCOUNTS in the server environment or gitignored .env.local. Generate a separate random 32-byte secret for signing and for each person. STAFF_ACCOUNTS is a JSON array of objects with a unique id, key and role. Use role organizer for issuing, cancelling and scanning, or staff with an events array of allowed event IDs for scanning only. Never prefix these variables with VITE_. Run `npm run dev:tickets` in a separate terminal. Enter only your personal key in the staff prompt. Sign out to clear it.
+Follow the [deployment guide](server/WORKSPACE.md) to configure server accounts, persistent storage, HTTPS, and optional Gmail delivery. Then run `npm run build` and `npm start`.
 
-   Vite proxies /api/tickets to loopback port 5175. For deployment, proxy that path over HTTPS to one persistent service and back up ../arena-tickets.sqlite. Passes expire 90 days after issuance. Reissue unsigned passes from the participant dialog. Reissuing retains existing check-ins. Event and participant lists remain local to each browser. Resetting demo data does not revoke server tickets. Staff event assignments come from the server environment independently of demo roles.
+Changes are shared across devices. Stale edits are rejected and the client reloads the latest workspace. Ticket scans record the first check-in atomically. Volunteers need both event assignment and the event scan switch.
 
-   QR passes contain an HMAC-signed ticket, event scope and expiry. New manual codes contain 128 random bits, and existing 16-character codes remain usable. The server records scan attempts and atomically saves the first check-in; repeat scans return its original time and operator. Cancelled passes must be reissued.
+### Local demo
 
-3. **Start the Gmail OAuth relay** *(needed only if sending real emails via Gmail)*
-   Set `EMAIL_RELAY_KEY` to a separate random secret of at least 32 characters in `.env.local`. Set `EMAIL_PUBLIC_ORIGIN` to the exact browser origin if it differs from `http://localhost:5173`. Enter the relay key when saving credentials, connecting Gmail, or sending. Register the displayed callback URL in Google Cloud Console.
-   ```bash
-   npm run dev:email
-   ```
-   OAuth credentials and tokens are stored in `server/.oauth-tokens.json`, which is ignored by Git. Restrict access to this file and back it up securely.
+Run `npm run dev` and open `http://localhost:5173`. Quick roles and browser-local data are for demonstrations only. For demo ticket operations, configure `TICKET_SECRET` and `STAFF_ACCOUNTS`, then run `npm run dev:tickets` in a second terminal. The demo prompts for a personal bearer key. Never use demo credentials for a shared deployment. Demo email also requires `npm run dev:email`, `EMAIL_RELAY_KEY`, and `EMAIL_PUBLIC_ORIGIN`.
 
-4. **Start the app**
-   ```bash
-   npm run dev
-   ```
+QR passes expire after 90 days. Reissuing a pass preserves its existing check-in. Camera access requires HTTPS or localhost.
 
-5. Open **http://localhost:5173** in your browser.
+### Camera testing
+
+In QR Scanner, select an event and tap **Start Camera**. The scanner prefers the back camera and falls back to the available camera on laptops. Use **Switch to front/back camera** while scanning on a phone. Camera access requires browser permission and a secure context. Use HTTPS or `localhost`; a plain HTTP LAN address cannot access the camera. If access is denied, check the browser site permissions and the operating system’s camera settings. QR images and pass codes remain available as fallbacks.
 
 ### Live visual feedback
 
@@ -41,19 +32,18 @@ Run `npx agentation-mcp server --port 4748 --host 127.0.0.1` in a separate termi
 
 The current Agentation MCP development dependency has a Zod memory-exhaustion advisory. Keep it on loopback and avoid untrusted inputs until an upstream fix is available. `npm audit --omit=dev` checks production dependencies separately.
 
-> Workspace data except signed ticket records and server scan logs (events, participants, tasks, messages, and audit logs) is stored locally in browser `localStorage`.
-> Role login and quick access are for local demonstrations. Do not deploy this as a multi-user production system without server-side authentication, authorization, and persistent shared workspace data. Keep the feedback server on loopback.
+Keep the feedback server on loopback. The Vite demo stores its workspace in browser `localStorage`; the production build uses the shared server.
 
 ---
 
 ## Roles & What They Can Do
 
-You can sign in with credentials or use the **Quick Login / Quick Switch Role** buttons during testing:
+Sign in with a workspace account. The **Quick Login / Quick Switch Role** buttons are available in the development demo:
 
 | Role | Access |
 | --- | --- |
 | **Admin** | Create & delete events, manage users & permissions, manage chat groups & delete messages, view Audit Log, assign tasks, import/export participants, and scan QR codes. |
-| **Team Lead** | Manage existing events, import/manage participants, assign & track tasks, scan QR codes, and view attendees & chat. *(Cannot create events or manage users/audit logs.)* |
+| **Team Lead** | Manage existing events, import/manage participants, assign & track tasks, scan QR codes, and view attendees & chat. Cannot create or delete events or manage users. |
 | **Co-Lead** | Everything Team Lead can do, plus **Email Automation** (per-event QR passes & Generalised Notifications) and **Email Credentials** (Gmail OAuth setup). |
 | **Volunteer** | View assigned ongoing events, scan participant QR codes (when enabled), update assigned tasks, and use Central Chat. |
 | **External Partner** | Limited read-only access to assigned events. |
@@ -95,8 +85,10 @@ You can sign in with credentials or use the **Quick Login / Quick Switch Role** 
 | `npm run dev` | Start Vite dev server |
 | `npm run dev:email` | Start local Gmail OAuth relay on port `5174` |
 | `npm run dev:tickets` | Start the ticket service on port `5175` |
+| `npm run dev:workspace` | Start the shared workspace server |
+| `npm start` | Serve the production build and shared API |
 | `npm run lint` | Run lint checks |
 | `npm test` | Run ticket, relay, and utility tests |
 | `npm run typecheck` | Run TypeScript type checking (`tsc --noEmit`) |
 | `npm run build` | Type-check and build production bundle to `dist/` |
-| `npm run preview` | Preview production build locally |
+| `npm run preview` | Preview static build assets locally, without the shared API |

@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { ArrowRight, Eye, EyeOff, KeyRound } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
-import { ROLE_LABELS } from '../data/seed';
+import { ROLE_LABELS } from '../data/catalog';
 import type { Role } from '../types';
 import { ArenaIcon, type ArenaIconName } from './ui/ArenaIcon';
+import { demoMode } from '../utils/workspace';
 import './login.css';
 
 const PORTAL_ROLES: { role: Role; description: string; icon: ArenaIconName }[] = [
@@ -22,16 +23,24 @@ const TOOLS: { title: string; description: string; icon: ArenaIconName }[] = [
 
 export const LoginView: React.FC = () => {
   const { loginByRole, loginWithCredentials, state } = useArena();
-  const [mode, setMode] = useState<'quick' | 'credentials'>('quick');
+  const [mode, setMode] = useState<'quick' | 'credentials'>(demoMode ? 'quick' : 'credentials');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
 
-  function signIn(event: React.FormEvent) {
+  async function signIn(event: React.FormEvent) {
     event.preventDefault();
-    const result = loginWithCredentials(username, password);
-    if (!result.ok) setError(result.error || 'Invalid credentials');
+    if (signingIn) return;
+    setSigningIn(true);
+    setError('');
+    try {
+      const result = await loginWithCredentials(username, password);
+      if (!result.ok) setError(result.error || 'Invalid credentials');
+    } finally {
+      setSigningIn(false);
+    }
   }
 
   function switchMode(next: 'quick' | 'credentials') {
@@ -66,22 +75,22 @@ export const LoginView: React.FC = () => {
             </div>)}
           </section>
 
-          <dl className="login-stats" aria-label="Workspace totals">
+          {demoMode && <dl className="login-stats" aria-label="Workspace totals">
             {[['Events', state.events.length], ['Registrations', state.participants.length], ['Team accounts', state.users.length]].map(([label, value]) =>
               <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-          </dl>
+          </dl>}
         </section>
 
         <section className="login-access" aria-labelledby="login-title">
           <p className="label-kicker text-brand-teal">Workspace access</p>
           <h2 id="login-title">Sign in to B2B ARENA</h2>
-          <p className="login-access-description">Choose a team role for quick access or use your account credentials.</p>
+          <p className="login-access-description">{demoMode ? 'Choose a team role for quick access or use your account credentials.' : 'Use your workspace account to sign in.'}</p>
 
-          <fieldset className="login-mode">
+          {demoMode && <fieldset className="login-mode">
             <legend className="sr-only">Sign-in method</legend>
             <button type="button" aria-pressed={mode === 'quick'} onClick={() => switchMode('quick')}>Quick role access</button>
             <button type="button" aria-pressed={mode === 'credentials'} onClick={() => switchMode('credentials')}><KeyRound size={16} aria-hidden="true" /> Credentials</button>
-          </fieldset>
+          </fieldset>}
 
           {mode === 'quick' ? <div className="login-roles">
             {PORTAL_ROLES.map(({ role, description, icon }) => {
@@ -105,7 +114,7 @@ export const LoginView: React.FC = () => {
               <button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} onClick={() => setShowPassword((value) => !value)}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>
             </div>
             {error && <p className="login-error" role="alert">{error}</p>}
-            <button type="submit" className="btn-primary">Sign in <ArrowRight size={16} /></button>
+            <button type="submit" className="btn-primary" disabled={signingIn}>{signingIn ? 'Signing in…' : 'Sign in'} <ArrowRight size={16} /></button>
             <p className="login-form-note">Your administrator manages account access.</p>
           </form>}
         </section>

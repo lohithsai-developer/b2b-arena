@@ -7,8 +7,9 @@ import {
   X,
 } from 'lucide-react';
 import { useArena } from '../context/ArenaContext';
+import { demoMode } from '../utils/workspace';
 import type { NavSection, Role } from '../types';
-import { ROLE_LABELS } from '../data/seed';
+import { ROLE_LABELS } from '../data/catalog';
 import { RoleBadge } from './ui/RoleBadge';
 import { ArenaIcon, type ArenaIconName } from './ui/ArenaIcon';
 
@@ -190,7 +191,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         </nav>
 
         {/* Quick role switcher for fast testing */}
-        <details className="demo-controls mt-5 border-t border-border-subtle px-4 pt-3">
+        {demoMode && <details className="demo-controls mt-5 border-t border-border-subtle px-4 pt-3">
           <summary>Demo role controls</summary>
           <div className="mt-2 grid grid-cols-2 gap-1.5">
             {(['admin', 'team_lead', 'co_lead', 'volunteer', 'partner'] as Role[]).map((r) => (
@@ -235,7 +236,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
             ))}
           </div>
-        </details>
+        </details>}
       </div>
 
       {/* User profile footer */}
@@ -258,7 +259,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <LogOut className="h-3.5 w-3.5" />
             Sign out
           </button>
-          <button
+          {demoMode && <button
             type="button"
             onClick={() => {
               if (window.confirm('Reset all demo events, participants, messages, and users?')) {
@@ -267,9 +268,10 @@ export const AppShell: React.FC<AppShellProps> = ({
             }}
             className="btn-ghost px-2.5 py-2 text-xs text-ink-subtle"
             title="Reset demo data"
+            aria-label="Reset demo data"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-          </button>
+          </button>}
         </div>
       </div>
     </div>

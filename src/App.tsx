@@ -36,7 +36,7 @@ const EmailCredentialsView = lazy(() =>
 );
 
 export function App() {
-  const { state, currentUser, isManager, isCoLead } = useArena();
+  const { state, currentUser, isManager, isCoLead, authLoading } = useArena();
   const [route, setRoute] = useState<ParsedRoute>(() =>
     typeof window !== 'undefined'
       ? parseRoutePath(window.location.pathname, window.location.search)
@@ -145,6 +145,9 @@ export function App() {
     }
   }, [currentUser, isManager, isCoLead, route, state.events, state.chatGroups, navigate]);
 
+  if (authLoading) {
+    return <div className="flex min-h-screen items-center justify-center"><BacktoBaseLoader label="Loading workspace…" /></div>;
+  }
   if (!currentUser) {
     return <LoginView />;
   }

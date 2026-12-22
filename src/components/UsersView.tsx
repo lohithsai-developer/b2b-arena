@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   KeyRound,
   Plus,
@@ -10,6 +10,7 @@ import {
 import { useArena } from '../context/ArenaContext';
 import type { ArenaUser, Role } from '../types';
 import { RoleBadge } from './ui/RoleBadge';
+import { demoMode } from '../utils/workspace';
 
 const EMPTY_USER = {
   name: '',
@@ -24,15 +25,19 @@ const EMPTY_USER = {
 };
 
 export const UsersView: React.FC = () => {
-  const { state, currentUser, addUser, updateUser, deleteUser } = useArena();
+  const { state, currentUser, notice, addUser, updateUser, deleteUser } = useArena();
   const [showModal, setShowModal] = useState(false);
   const [editingUser, setEditingUser] = useState<ArenaUser | null>(null);
   const [form, setForm] = useState(EMPTY_USER);
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
   const [formError, setFormError] = useState('');
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const saving = useRef(false);
 
   const openAdd = () => {
     setFormError('');
+    setSaveFailed(false);
     setEditingUser(null);
     setForm(EMPTY_USER);
     setShowModal(true);
@@ -40,12 +45,13 @@ export const UsersView: React.FC = () => {
 
   const openEdit = (u: ArenaUser) => {
     setFormError('');
+    setSaveFailed(false);
     setEditingUser(u);
     setForm({
       name: u.name,
       email: u.email,
       username: u.username,
-      password: u.password,
+      password: demoMode ? u.password : '',
       role: u.role,
       title: u.title,
       phone: u.phone,
@@ -55,10 +61,17 @@ export const UsersView: React.FC = () => {
     setShowModal(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.name.trim() || !form.username.trim() || !form.password.trim()) {
-      setFormError('Enter a name, username and password.');
+    if (saving.current) return;
+    setFormError('');
+    setSaveFailed(false);
+    if (!form.name.trim() || !form.username.trim() || (!editingUser && !form.password.trim())) {
+      setFormError('Enter a name, username and a password for new accounts.');
+      return;
+    }
+    if (!demoMode && !/^[\w.-]{1,120}$/.test(form.username.trim())) {
+      setFormError('Use letters, numbers, dots, underscores or hyphens for the username.');
       return;
     }
     if (editingUser?.id === currentUser?.id && form.role !== currentUser?.role) {
@@ -79,13 +92,29 @@ export const UsersView: React.FC = () => {
       canScanQR: form.role === 'partner' ? false : form.canScanQR,
       assignedEventIds: form.role === 'partner' ? form.assignedEventIds : undefined,
     };
-    if (editingUser) {
-      updateUser(editingUser.id, payload);
-    } else {
-      addUser({ ...payload, active: true });
+    saving.current = true;
+    setIsSaving(true);
+    try {
+      if (editingUser) {
+        const { password, ...profile } = payload;
+        if (!await updateUser(editingUser.id, { ...profile, ...(password ? { password } : {}) })) {
+          setSaveFailed(true);
+          return;
+        }
+      } else {
+        if (!await addUser({ ...payload, active: true })) {
+          setSaveFailed(true);
+          return;
+        }
+      }
+      setShowModal(false);
+      setEditingUser(null);
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'Could not save the account. Retry.');
+    } finally {
+      saving.current = false;
+      setIsSaving(false);
     }
-    setShowModal(false);
-    setEditingUser(null);
   };
 
   const togglePartnerEvent = (eventId: string) => {
@@ -201,7 +230,7 @@ export const UsersView: React.FC = () => {
                     </td>
                     <td className="px-4 py-3.5">
                       <p className="font-mono text-xs text-ink-secondary">{u.username}</p>
-                      <div className="mt-0.5 flex items-center gap-2">
+                      {demoMode && <div className="mt-0.5 flex items-center gap-2">
                         <span className="font-mono text-[11px] text-ink-subtle">
                           {pwVisible ? u.password : '••••••••'}
                         </span>
@@ -214,7 +243,7 @@ export const UsersView: React.FC = () => {
                         >
                           {pwVisible ? 'Hide' : 'Show'}
                         </button>
-                      </div>
+                      </div>}
                     </td>
                     <td className="px-4 py-3.5">
                       {u.role === 'partner' ? (
@@ -288,7 +317,7 @@ export const UsersView: React.FC = () => {
       {/* Add/Edit User Modal */}
       {showModal && (
         <dialog ref={node=>{ if(node && !node.open) node.showModal(); }}
-          onCancel={()=>setShowModal(false)} className="form-dialog"
+          onCancel={e=>{ if (saving.current) e.preventDefault(); else setShowModal(false); }} className="form-dialog"
           aria-label={editingUser ? 'Edit team member' : 'Add team member'}>
           <form
             onSubmit={handleSubmit}
@@ -303,6 +332,7 @@ export const UsersView: React.FC = () => {
               </div>
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={() => setShowModal(false)}
                 className="rounded-lg p-1.5 text-ink-subtle hover:bg-canvas-subtle"
                 aria-label="Close modal"
@@ -341,12 +371,13 @@ export const UsersView: React.FC = () => {
 
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
               <div>
-                <label htmlFor="users-email" className="label-kicker block mb-1.5">Email</label>
+                <label htmlFor="users-email" className="label-kicker block mb-1.5">{demoMode ? 'Email' : 'Email *'}</label>
                 <input id="users-email"
                   type="email"
                   value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value })}
                   className="input-field"
+                  required={!demoMode}
                 />
               </div>
               <div>
@@ -376,6 +407,7 @@ export const UsersView: React.FC = () => {
                 <label htmlFor="users-username" className="label-kicker block mb-1.5">Username *</label>
                 <input id="users-username"
                   type="text"
+                  maxLength={120}
                   value={form.username}
                   onChange={(e) => setForm({ ...form, username: e.target.value })}
                   className="input-field font-mono"
@@ -383,14 +415,16 @@ export const UsersView: React.FC = () => {
                 />
               </div>
               <div>
-                <label htmlFor="users-password" className="label-kicker block mb-1.5">Password *</label>
+                <label htmlFor="users-password" className="label-kicker block mb-1.5">{editingUser ? 'New password (optional)' : 'Password *'}</label>
                 <input id="users-password"
                   type="password"
                   autoComplete="new-password"
                   value={form.password}
                   onChange={(e) => setForm({ ...form, password: e.target.value })}
                   className="input-field font-mono"
-                  required
+                  required={!editingUser}
+                  minLength={demoMode ? undefined : 12}
+                  maxLength={demoMode ? undefined : 256}
                 />
               </div>
             </div>
@@ -435,13 +469,13 @@ export const UsersView: React.FC = () => {
               </label>
             )}
 
-            {formError && <p role="alert" className="text-sm text-red-700">{formError}</p>}
+            {(formError || saveFailed) && <p role="alert" className="text-sm text-red-700">{formError || notice || 'Could not save the account. Retry.'}</p>}
             <div className="flex justify-end gap-2 border-t border-border-subtle pt-4">
-              <button type="button" onClick={() => setShowModal(false)} className="btn-ghost text-xs">
+              <button type="button" disabled={isSaving} onClick={() => setShowModal(false)} className="btn-ghost text-xs">
                 Cancel
               </button>
-              <button type="submit" className="btn-primary text-xs">
-                {editingUser ? 'Save Changes' : 'Create User'}
+              <button type="submit" disabled={isSaving} className="btn-primary text-xs">
+                {isSaving ? 'Saving…' : editingUser ? 'Save Changes' : 'Create User'}
               </button>
             </div>
           </form>

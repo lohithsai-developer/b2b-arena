@@ -10,6 +10,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "dev:tickets": "node --env-file-if-exists=.env.local server/tickets.mjs",
+    "dev:workspace": "node --env-file-if-exists=.env.local server/workspace-server.mjs",
+    "start": "node --env-file-if-exists=.env.local server/workspace-server.mjs",
     "test": "node --test server/*.test.mjs",
     "lint": "biome lint --diagnostic-level=error src server"
   },

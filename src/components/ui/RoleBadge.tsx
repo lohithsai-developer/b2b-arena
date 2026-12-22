@@ -1,5 +1,5 @@
 import React from 'react';
-import { ROLE_LABELS } from '../../data/seed';
+import { ROLE_LABELS } from '../../data/catalog';
 import type { EventStatus, Role } from '../../types';
 
 export const RoleBadge: React.FC<{ role: Role; compact?: boolean }> = ({ role, compact }) => {
@@ -25,7 +25,7 @@ export const RoleBadge: React.FC<{ role: Role; compact?: boolean }> = ({ role, c
 export const EventStatusBadge: React.FC<{ status: EventStatus }> = ({ status }) => {
   const config: Record<EventStatus, { label: string; cls: string; dot: string }> = {
     draft: {
-      label: 'Local Only',
+      label: 'Draft',
       cls: 'bg-canvas-subtle text-ink-muted border border-border-strong',
       dot: 'bg-ink-subtle',
     },

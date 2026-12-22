@@ -64,6 +64,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const {
     state,
     currentUser,
+    notice,
     isManager,
     createEvent,
     updateEvent,
@@ -81,18 +82,25 @@ export const EventsView: React.FC<EventsViewProps> = ({
   } = useArena();
 
   const [selectedEventId, setSelectedEventId] = useState<string | null>(initialEventId || null);
+  const [scanAccessError, setScanAccessError] = useState('');
+  const [updatingScanAccess, setUpdatingScanAccess] = useState(false);
 
   useEffect(() => {
     setSelectedEventId(initialEventId || null);
+    setScanAccessError('');
   }, [initialEventId]);
 
   const selectEvent = (id: string | null) => {
+    setScanAccessError('');
     setSelectedEventId(id);
     onSelectEvent?.(id);
   };
   const [statusFilter, setStatusFilter] = useState<'all' | EventStatus>('all');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showInformConfirm, setShowInformConfirm] = useState(false);
+  const [isSavingEvent, setIsSavingEvent] = useState(false);
+  const [eventSaveFailed, setEventSaveFailed] = useState(false);
+  const eventSaving = useRef(false);
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [eventToDelete, setEventToDelete] = useState<ArenaEvent | null>(null);
@@ -175,12 +183,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
   const openCreate = () => {
     if (!isAdmin) return;
+    setEventSaveFailed(false);
     setEditingEventId(null);
     setForm(EMPTY_FORM);
     setShowCreateModal(true);
   };
 
   const openEdit = (evt: ArenaEvent) => {
+    setEventSaveFailed(false);
     setEditingEventId(evt.id);
     setForm({
       name: evt.name,
@@ -209,7 +219,9 @@ export const EventsView: React.FC<EventsViewProps> = ({
   // biome-ignore lint/correctness/useExhaustiveDependencies: Clear form errors when the form or event changes.
   useEffect(()=>setErrors([]),[showCreateModal,showAddParticipant,selectedEventId]);
 
-  const handleSaveClick = () => {
+  const handleSaveClick = async () => {
+    if (eventSaving.current) return;
+    setEventSaveFailed(false);
     const problems = [];
     if (!form.name.trim()) problems.push('Enter an event name.');
     if (!form.date) problems.push('Select an event date.');
@@ -219,52 +231,101 @@ export const EventsView: React.FC<EventsViewProps> = ({
     setErrors(problems);
     if (problems.length) return;
     if (editingEventId) {
-      updateEvent(editingEventId, { ...form });
-      setShowCreateModal(false);
-      setEditingEventId(null);
+      eventSaving.current = true;
+      setIsSavingEvent(true);
+      try {
+        if (!await updateEvent(editingEventId, { ...form })) {
+          setEventSaveFailed(true);
+          return;
+        }
+        setShowCreateModal(false);
+        setEditingEventId(null);
+      } catch {
+        setEventSaveFailed(true);
+      } finally {
+        eventSaving.current = false;
+        setIsSavingEvent(false);
+      }
     } else {
-      // Ask Admin whether to inform team (including volunteers) or save locally for Lead & Co-Lead only
       setShowInformConfirm(true);
     }
   };
 
-  const handleFinalizeCreate = (informTeam: boolean) => {
-    if (!form.name.trim() || !form.venue.trim() || !form.date) return;
-    const created = createEvent({
-      ...form,
-      status: informTeam ? 'published' : 'draft',
-      volunteerScanEnabled: false,
-      assignedVolunteerIds: informTeam ? volunteers.map((v) => v.id) : [],
-      volunteerVisibleFields: { email: true, mobile: false, linkedin: true },
-    });
-    if (informTeam) {
-      sendMessage(
-        'announcements',
-        `New event "${created.name}" (${formatDate(created.date)} at ${created.venue}) is now ready. Team Lead, Co-Lead, and Volunteers can view details.`,
-        true
-      );
-      setUploadNotice(`Saved "${created.name}" and informed Team Lead, Co-Lead, and Volunteers.`);
-    } else {
-      setUploadNotice(
-        `Saved "${created.name}" locally. Visible to Admin, Team Lead, and Co-Lead only (hidden from Volunteers).`
-      );
+  const handleFinalizeCreate = async (informTeam: boolean) => {
+    if (eventSaving.current || !form.name.trim() || !form.venue.trim() || !form.date) return;
+    eventSaving.current = true;
+    setIsSavingEvent(true);
+    setEventSaveFailed(false);
+    try {
+      const created = await createEvent({
+        ...form,
+        status: informTeam ? 'published' : 'draft',
+        volunteerScanEnabled: false,
+        assignedVolunteerIds: informTeam ? volunteers.map((v) => v.id) : [],
+        volunteerVisibleFields: { email: true, mobile: false, linkedin: true },
+      });
+      if (!created) {
+        setEventSaveFailed(true);
+        return;
+      }
+      if (informTeam) {
+        let announced = false;
+        try {
+          announced = await sendMessage(
+            'announcements',
+            `New event "${created.name}" (${formatDate(created.date)} at ${created.venue}) is now ready. Team Lead, Co-Lead, and Volunteers can view details.`,
+            true
+          );
+        } catch {
+          announced = false;
+        }
+        setUploadNotice(announced
+          ? `Saved "${created.name}" and informed Team Lead, Co-Lead, and Volunteers.`
+          : `Saved "${created.name}", but the chat announcement could not be confirmed. Check Central Chat before retrying.`);
+      } else {
+        setUploadNotice(
+          `Saved "${created.name}" as a draft. Visible to Admin, Team Lead, and Co-Lead only.`
+        );
+      }
+      selectEvent(created.id);
+      setShowInformConfirm(false);
+      setShowCreateModal(false);
+    } catch {
+      setEventSaveFailed(true);
+    } finally {
+      eventSaving.current = false;
+      setIsSavingEvent(false);
     }
-    setSelectedEventId(created.id);
-    setShowInformConfirm(false);
-    setShowCreateModal(false);
   };
 
-  const handleInformTeamFromDetail = (evt: ArenaEvent) => {
-    setEventStatus(evt.id, 'published');
-    if (evt.assignedVolunteerIds.length === 0 && volunteers.length > 0) {
-      updateEvent(evt.id, { assignedVolunteerIds: volunteers.map((v) => v.id) });
+  const handleInformTeamFromDetail = async (evt: ArenaEvent) => {
+    if (eventSaving.current) return;
+    eventSaving.current = true;
+    setIsSavingEvent(true);
+    setScanAccessError('');
+    try {
+      const saved = await updateEvent(evt.id, {
+        status: 'published',
+        assignedVolunteerIds: evt.assignedVolunteerIds.length ? evt.assignedVolunteerIds : volunteers.map((v) => v.id),
+      });
+      if (!saved) {
+        setScanAccessError('Could not publish the event. Check the workspace and retry.');
+        return;
+      }
+      const announced = await sendMessage(
+        'announcements',
+        `Event "${evt.name}" (${formatDate(evt.date)} at ${evt.venue}) is now open to the team and volunteers.`,
+        true
+      );
+      setUploadNotice(announced
+        ? `Informed team & volunteers about "${evt.name}".`
+        : `Published "${evt.name}", but the chat announcement could not be confirmed. Check Central Chat.`);
+    } catch {
+      setScanAccessError('Could not confirm the update. Check the workspace before retrying.');
+    } finally {
+      eventSaving.current = false;
+      setIsSavingEvent(false);
     }
-    sendMessage(
-      'announcements',
-      `Event "${evt.name}" (${formatDate(evt.date)} at ${evt.venue}) is now open to the team and volunteers.`,
-      true
-    );
-    setUploadNotice(`Informed team & volunteers about "${evt.name}".`);
   };
 
   const handleStatusChange = (evtId: string, nextStatus: EventStatus) => {
@@ -434,22 +495,15 @@ export const EventsView: React.FC<EventsViewProps> = ({
             type="button"
             onClick={() => setEventToDelete(null)}
             className="rounded-lg p-1.5 text-ink-subtle hover:bg-canvas-subtle"
-            aria-label="Close modal"
+            aria-label="Close event dialog"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
         <p className="text-sm leading-relaxed text-ink-muted">
-          This will permanently remove <strong className="text-ink">{eventToDelete.name}</strong> along with{' '}
-          <strong className="text-ink">
-            {state.participants.filter((p) => p.eventId === eventToDelete.id).length}
-          </strong>{' '}
-          registration record(s) and{' '}
-          <strong className="text-ink">
-            {state.emailTemplates.filter((t) => t.eventId === eventToDelete.id).length}
-          </strong>{' '}
-          email template(s) from local storage.
+          This will permanently remove <strong className="text-ink">{eventToDelete.name}</strong> and its
+          registrations, passes, templates, tasks, and event chat.
         </p>
 
         <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-border-subtle pt-4">
@@ -473,8 +527,9 @@ export const EventsView: React.FC<EventsViewProps> = ({
     </dialog>
   ) : null;
 
-  // Detail View for a single event
-  if (selectedEvent) {
+  // Keep the shared dialogs mounted alongside either event view.
+  const renderSelectedEvent = () => {
+    if (!selectedEvent) return null;
     const allForEvent = state.participants.filter((p) => p.eventId === selectedEvent.id);
     const checkedCount = allForEvent.filter((p) => p.checkedIn).length;
     const pct = allForEvent.length > 0 ? Math.round((checkedCount / allForEvent.length) * 100) : 0;
@@ -513,6 +568,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
             type="button"
             onClick={() => {
               setSelectedEventId(null);
+              setScanAccessError('');
               setUploadNotice('');
               onClearInitialEvent?.();
             }}
@@ -522,59 +578,67 @@ export const EventsView: React.FC<EventsViewProps> = ({
             All Events
           </button>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {isManager && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => toggleEventVolunteerScan(selectedEvent.id)}
-                  className={
-                    selectedEvent.volunteerScanEnabled
-                      ? 'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100'
-                      : 'btn-secondary py-2 text-xs'
-                  }
-                >
-                  {selectedEvent.volunteerScanEnabled ? (
-                    <>
-                      <Unlock className="h-3.5 w-3.5" />
-                      Volunteer QR Access: ON
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="h-3.5 w-3.5" />
-                      Enable Volunteer QR Scan
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openEdit(selectedEvent)}
-                  className="btn-secondary py-2 text-xs"
-                >
-                  Edit Details
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEventToDelete(selectedEvent)}
-                  className="btn-danger text-xs"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Delete Event
-                </button>
-              </>
-            )}
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             {!isPartner && (
               <button
                 type="button"
                 onClick={() => onOpenScanner(selectedEvent.id)}
-                className="btn-primary py-2 text-xs"
+                className="btn-primary min-h-11 text-xs"
               >
                 <QrCode className="h-3.5 w-3.5" />
                 Open QR Scanner
               </button>
             )}
+            {isManager && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openEdit(selectedEvent)}
+                  className="btn-secondary min-h-11 text-xs"
+                >
+                  Edit Details
+                </button>
+                <button
+                  type="button"
+                  aria-label="Volunteer QR access"
+                  aria-pressed={selectedEvent.volunteerScanEnabled}
+                  disabled={updatingScanAccess}
+                  onClick={async () => {
+                    setScanAccessError('');
+                    setUpdatingScanAccess(true);
+                    try {
+                      await toggleEventVolunteerScan(selectedEvent.id);
+                    } catch (error) {
+                      setScanAccessError(error instanceof Error ? error.message : 'Could not update volunteer QR access.');
+                    } finally {
+                      setUpdatingScanAccess(false);
+                    }
+                  }}
+                  className="btn-secondary min-h-11 text-xs"
+                >
+                  {selectedEvent.volunteerScanEnabled ? (
+                    <Unlock className="h-3.5 w-3.5" />
+                  ) : (
+                    <Lock className="h-3.5 w-3.5" />
+                  )}
+                  Volunteer QR: {selectedEvent.volunteerScanEnabled ? 'On' : 'Off'}
+                </button>
+                {isAdmin && <div className="w-full border-t border-border-subtle pt-2 sm:w-auto sm:border-0 sm:pt-0">
+                  <button
+                    type="button"
+                    onClick={() => setEventToDelete(selectedEvent)}
+                    className="event-delete inline-flex items-center gap-1.5 rounded-full text-xs font-semibold"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete Event
+                  </button>
+                </div>}
+              </>
+            )}
           </div>
         </div>
+
+        {scanAccessError && <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">{scanAccessError}</p>}
 
         {/* Event summary card */}
         <section className="card-surface p-6">
@@ -611,7 +675,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   Capacity {selectedEvent.capacity}
                 </span>
               </div>
-              {selectedEvent.notes && (
+              {isManager && selectedEvent.notes && (
                 <p className="mt-4 rounded-lg border border-border-subtle bg-canvas-subtle px-3.5 py-2.5 text-xs text-ink-muted">
                   <strong className="font-semibold text-ink">Ops note:</strong> {selectedEvent.notes}
                 </p>
@@ -639,10 +703,11 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   {selectedEvent.status === 'draft' ? (
                     <>
                       <p className="text-[11px] leading-relaxed text-ink-muted">
-                        Saved locally — visible to <strong>Admin, Team Lead &amp; Co-Lead</strong> only. Hidden from Volunteers until you inform the team.
+                        Draft — visible to <strong>Admin, Team Lead &amp; Co-Lead</strong> only. Hidden from Volunteers until you inform the team.
                       </p>
                       <button
                         type="button"
+                        disabled={isSavingEvent}
                         onClick={() => handleInformTeamFromDetail(selectedEvent)}
                         className="btn-primary w-full py-2 text-xs"
                       >
@@ -663,7 +728,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                         className="input-field py-2 text-xs"
                       >
                         <option value="published">Team Informed (Active)</option>
-                        <option value="draft">Local Only (Lead &amp; Co-Lead)</option>
+                        <option value="draft">Draft (Leads only)</option>
                         <option value="completed">Completed</option>
                         <option value="archived">Archived</option>
                       </select>
@@ -1323,8 +1388,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
           </dialog>
         )}
 
-        {deleteModal}
-
         {confirmDeleteAllParts && (
           <dialog ref={node=>{ if(node && !node.open) node.showModal(); }}
           onCancel={()=>setConfirmDeleteAllParts(false)} className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none items-center justify-center bg-ink/45 p-3"
@@ -1387,10 +1450,11 @@ export const EventsView: React.FC<EventsViewProps> = ({
         )}
       </div>
     );
-  }
+  };
 
-  // Events Index View
   return (
+    <>
+      {selectedEvent ? renderSelectedEvent() : (
     <div className="event-directory space-y-6">
       <header className="flex flex-col gap-4 border-b border-border-subtle pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
@@ -1420,7 +1484,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
             key={s}
             type="button"
             aria-pressed={s === statusFilter} onClick={() => setStatusFilter(s)}
-            className={`min-h-[38px] shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold capitalize transition-colors ${
+            className={`min-h-11 shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold capitalize transition-colors ${
               statusFilter === s
                 ? 'bg-canvas-dark text-white'
                 : 'border border-border-subtle bg-canvas-card text-ink-muted hover:border-border-strong hover:text-ink'
@@ -1431,7 +1495,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               : s === 'published'
                 ? 'Team Informed'
                 : s === 'draft'
-                  ? 'Local Only'
+                  ? 'Draft'
                   : s}
           </button>
         ))}
@@ -1484,11 +1548,11 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   <span className="text-ink-subtle">checked in · cap {evt.capacity}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  {isManager && (
+                  {isAdmin && (
                     <button
                       type="button"
                       onClick={() => setEventToDelete(evt)}
-                      className="event-delete text-xs font-semibold"
+                      className="event-delete min-h-11 px-3 text-xs font-semibold"
                       aria-label={`Delete ${evt.name}`}
                     >
                       Delete
@@ -1497,7 +1561,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => selectEvent(evt.id)}
-                    className="btn-primary py-1.5 text-xs"
+                    className="btn-primary min-h-11 py-1.5 text-xs"
                   >
                     Open event
                   </button>
@@ -1515,10 +1579,13 @@ export const EventsView: React.FC<EventsViewProps> = ({
         )}
       </div>
 
+    </div>
+      )}
+
       {/* Create / Edit Event Modal */}
       {showCreateModal && (
         <dialog ref={node=>{ if(node && !node.open) node.showModal(); }}
-          onCancel={()=>setShowCreateModal(false)} className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none items-center justify-center bg-ink/45 p-3"
+          onCancel={e=>{ if (eventSaving.current) e.preventDefault(); else setShowCreateModal(false); }} className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none items-center justify-center bg-ink/45 p-3"
           aria-modal="true"
           aria-label={editingEventId ? 'Edit Event' : 'Create New Event'}
         >
@@ -1532,6 +1599,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </div>
               <button
                 type="button"
+                disabled={isSavingEvent}
                 onClick={() => setShowCreateModal(false)}
                 className="rounded-lg p-1.5 text-ink-subtle hover:bg-canvas-subtle"
                 aria-label="Close modal"
@@ -1541,6 +1609,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
             </div>
 
             {summary}
+            {eventSaveFailed && !showInformConfirm && <p role="alert" className="text-sm text-red-700">{notice || 'Could not save the event. Check the workspace before retrying.'}</p>}
             <div className="mt-5 space-y-4">
               <div>
                 <label className="label-kicker block mb-1.5" htmlFor="evt-name">
@@ -1714,6 +1783,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
             <div className="mt-6 flex flex-wrap items-center justify-end gap-2.5 border-t border-border-subtle pt-4">
               <button
                 type="button"
+                disabled={isSavingEvent}
                 onClick={() => setShowCreateModal(false)}
                 className="btn-ghost text-xs"
               >
@@ -1721,9 +1791,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </button>
               <button
                 type="submit"
+                disabled={isSavingEvent}
                 className="btn-primary text-xs"
               >
-                Save Event
+                {isSavingEvent ? 'Saving…' : 'Save Event'}
               </button>
             </div>
           </form>
@@ -1733,7 +1804,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
       {/* Confirm Inform Team Modal after clicking Save Event */}
       {showInformConfirm && (
         <dialog ref={node=>{ if(node && !node.open) node.showModal(); }}
-          onCancel={()=>setShowInformConfirm(false)} className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none items-center justify-center bg-ink/45 p-3"
+          onCancel={e=>{ if (eventSaving.current) e.preventDefault(); else setShowInformConfirm(false); }} className="fixed inset-0 m-0 flex h-dvh max-h-none w-full max-w-none items-center justify-center bg-ink/45 p-3"
           aria-modal="true"
           aria-label="Inform Team Confirmation"
         >
@@ -1746,12 +1817,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
               <p className="mt-2 text-sm leading-relaxed text-ink-muted">
                 If you confirm, <strong className="text-ink">{form.name}</strong> will be announced in
                 Central Chat and made visible to Team Lead, Co-Lead, and Volunteers. Otherwise it
-                will be saved locally for Admin, Team Lead, and Co-Lead only.
+                will be saved as a draft for Admin, Team Lead, and Co-Lead only.
               </p>
             </div>
+            {eventSaveFailed && <p role="alert" className="text-sm text-red-700">{notice || 'Could not save the event. Check the workspace before retrying.'}</p>}
             <div className="flex flex-col gap-2 border-t border-border-subtle pt-4 sm:flex-row sm:justify-end">
               <button
                 type="button"
+                disabled={isSavingEvent}
                 onClick={() => setShowInformConfirm(false)}
                 className="btn-ghost text-xs"
               >
@@ -1759,17 +1832,19 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </button>
               <button
                 type="button"
+                disabled={isSavingEvent}
                 onClick={() => handleFinalizeCreate(false)}
                 className="btn-secondary text-xs"
               >
-                Save Locally (Lead &amp; Co-Lead Only)
+                Save Draft (Leads Only)
               </button>
               <button
                 type="button"
+                disabled={isSavingEvent}
                 onClick={() => handleFinalizeCreate(true)}
                 className="btn-primary text-xs"
               >
-                Confirm &amp; Inform Team
+                {isSavingEvent ? 'Saving…' : 'Confirm & Inform Team'}
               </button>
             </div>
           </div>
@@ -1777,6 +1852,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
       )}
 
       {deleteModal}
-    </div>
+    </>
   );
 };

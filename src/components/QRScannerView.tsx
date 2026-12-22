@@ -57,10 +57,25 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
   }, [state.events, isManager, currentUser]);
 
   const [selectedEventId, setSelectedEventId] = useState<string>(initialEventId || '');
+  const [policyBusy, setPolicyBusy] = useState(false);
+  const [policyError, setPolicyError] = useState('');
 
   const chooseEvent = (id: string) => {
+    setPolicyError('');
     setSelectedEventId(id);
     onSelectEvent?.(id || null);
+  };
+  const enableVolunteerScan = async (eventId: string) => {
+    if (policyBusy) return;
+    setPolicyBusy(true);
+    setPolicyError('');
+    try {
+      await toggleEventVolunteerScan(eventId);
+    } catch (error) {
+      setPolicyError(error instanceof Error ? error.message : 'Could not enable scanning. Retry.');
+    } finally {
+      setPolicyBusy(false);
+    }
   };
   const [manualCode, setManualCode] = useState('');
   const [lastResult, setLastResult] = useState<ScanLogEntry | null>(null);
@@ -74,7 +89,7 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
   const cameraRequest = useRef(0);
 
 
-  const selectedEvent = state.events.find((e) => e.id === selectedEventId) || null;
+  const selectedEvent = state.events.find((e) => e.id === selectedEventId);
   const eventParticipants = useMemo(
     () => state.participants.filter((p) => p.eventId === selectedEventId),
     [state.participants, selectedEventId]
@@ -83,9 +98,7 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
   const checkedCount = eventParticipants.filter((p) => p.checkedIn).length;
 
   const volunteerBlocked =
-    !isManager &&
-    (!currentUser?.canScanQR ||
-      !selectedEvent?.volunteerScanEnabled ||
+    !isManager && (!currentUser?.canScanQR || !selectedEvent?.volunteerScanEnabled ||
       !selectedEvent?.assignedVolunteerIds.includes(currentUser.id));
 
   const stopCamera = useCallback(() => {
@@ -347,7 +360,7 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
             <div>
               <p className="label-kicker">Draft &amp; Past</p>
               <h2 className="mt-0.5 font-display text-lg font-semibold text-ink">
-                Saved Locally &amp; Completed ({otherEvents.length})
+                Drafts &amp; Completed ({otherEvents.length})
               </h2>
             </div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -439,20 +452,22 @@ export const QRScannerView: React.FC<QRScannerViewProps> = ({
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Scanner Panel */}
           <section className="lg:col-span-7 space-y-4">
-            {isManager && selectedEvent && !selectedEvent.volunteerScanEnabled && (
+            {isManager && !selectedEvent.volunteerScanEnabled && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-amber/40 bg-brand-amber-light/50 px-4 py-3 text-xs">
                 <span className="text-ink-secondary">
                   Volunteer QR scanning is currently <strong>OFF</strong> for this event.
                 </span>
                 <button
                   type="button"
-                  onClick={() => toggleEventVolunteerScan(selectedEvent.id)}
-                  className="font-semibold text-brand-orange-ink hover:underline"
+                  disabled={policyBusy}
+                  onClick={() => void enableVolunteerScan(selectedEvent.id)}
+                  className="font-semibold text-brand-orange-ink hover:underline disabled:opacity-60"
                 >
-                  Unlock for volunteers →
+                  {policyBusy ? 'Enabling…' : 'Unlock for volunteers →'}
                 </button>
               </div>
             )}
+            {policyError && <p role="alert" className="text-sm text-red-700">{policyError}</p>}
 
             {/* Camera viewport */}
             <div className="card-surface overflow-hidden">
